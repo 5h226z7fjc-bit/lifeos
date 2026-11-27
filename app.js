@@ -65,8 +65,90 @@ const calendarKinds=new Set(['Task','Event','Assignment','Exam','Class','Team ev
 const blockers=new Set(['Task','Event','Class','Team event','Workout','Lift','Study','Work shift','Recovery routine']);
 const checkable=new Set(['Task','Event','Assignment','Exam','Workout','Lift','Study','Project task','Habit','Journal','Recovery routine']);
 const option={category:Object.keys(colors),priority:['Normal','High','Low'],repeat:['','Daily','Weekly','Monthly','Yearly'],mode:['Solo','Partner'],type:['Practice','Game','Team lift','Meeting','Travel'],direction:['Expense','Income']};
-const names={disabled:'Pause habit',soreness:'Soreness (1–10)',energy:'Energy (1–10)',fatigue:'Fatigue (1–10)',repeat:'Frequency',target:'Target (optional)',date:'Date',end:'End time',time:'Start time / due time',until:'End date',eligible:'Counts toward score',home:'Show on Home',drillText:'Drills or sets (one per line)',fgM:'FG makes',fgA:'FG attempts',threeM:'3PT makes',threeA:'3PT attempts',ftM:'FT makes',ftA:'FT attempts',possible:'Points possible',grade:'Points earned',value:'Current value',weekdays:'Days (e.g. Mon Wed Fri)',shot:'Shot category (e.g. Threes)',notes:'Notes / entry',scale:'GPA points (optional)',amount:'Amount'};
+const names={scheduleCategory:'Category',scheduleType:'Event type',type:'Team event type',disabled:'Pause habit',soreness:'Soreness (1–10)',energy:'Energy (1–10)',fatigue:'Fatigue (1–10)',repeat:'Frequency',target:'Target (optional)',date:'Date',end:'End time',time:'Start time / due time',until:'End date',eligible:'Counts toward score',home:'Show on Home',drillText:'Drills or sets (one per line)',fgM:'FG makes',fgA:'FG attempts',threeM:'3PT makes',threeA:'3PT attempts',ftM:'FT makes',ftA:'FT attempts',possible:'Points possible',grade:'Points earned',value:'Current value',weekdays:'Days (e.g. Mon Wed Fri)',shot:'Shot category (e.g. Threes)',notes:'Notes / entry',scale:'GPA points (optional)',amount:'Amount'};
 const num=new Set('duration hours target value credits scale grade possible amount minutes points rebounds assists steals blocks turnovers fgM fgA threeM threeA ftM ftA makes attempts calories protein carbs fats quality soreness energy fatigue streams'.split(' '));
+const scheduleTypes=[
+ ['Personal','Event','Event'],['Personal','Task','Task'],['Personal','Goal','Goal'],
+ ...option.type.map(type=>['Basketball','Team event',type,type]),
+ ['Basketball','Workout','Personal workout'],['Basketball','Lift','Personal lift'],['Basketball','Goal','Basketball goal'],
+ ['College','Class','Class'],['College','Assignment','Assignment'],['College','Exam','Exam or quiz'],['College','Study','Study session'],
+ ['Business','Work shift','Work shift'],['Business','Project task','Project task'],
+ ['Health','Recovery routine','Recovery routine'],['Music','Song','Song release']
+];
+function typesForCategory(category){
+ return scheduleTypes.map(([group,kind,label,type],index)=>({group,kind,label,type,index}))
+  .filter(item=>item.group===category||item.group==='Personal');
+}
+function scheduleOptions(category){
+ return typesForCategory(category).map(({index,label})=>'<option value="'+index+'">'+esc(label)+'</option>').join('');
+}
+function schedulePicker(existing=null,scope=''){
+ const defaultCategory=(option.category.includes(existing?.category)?existing.category:'')||(scope==='college'?'College':page==='Calendar'&&category!=='All'?category:'Personal');
+ const categoryField=scope==='college'?'<input type="hidden" name="scheduleCategory" value="College">':field('scheduleCategory',defaultCategory,option.category);
+ const options=scope==='college'?typesForCategory('College').filter(x=>x.group==='College').map(({index,label})=>'<option value="'+index+'">'+label+'</option>').join(''):scheduleOptions(defaultCategory);
+ open(existing?'Change event type':'Add to calendar','<div class="fields">'+categoryField+label('scheduleType','<select name="scheduleType">'+options+'</select>')+'</div>',
+  values=>{
+   const [,kind,,type]=scheduleTypes[Number(values.scheduleType)];
+   entry(kind,existing,{category:values.scheduleCategory,requireScheduleDate:true,...(type?{type}:{})});
+   return false;
+  },'',null,'Continue');
+}
+const scheduleTitle=r=>r.title.trim().replace(/\s+/g,' ').toLowerCase();
+function scheduleKey(r){
+ return JSON.stringify([r.kind,r.kind==='Team event'?r.type||'Practice':'',r.category,scheduleTitle(r),r.time||'',r.end||'',r.course||'',r.project||'']);
+}
+function duplicateSchedule(r){
+ const key=scheduleKey(r);
+ return rows().some(other=>{
+  if(other.id===r.id||!other.date||!calendarKinds.has(other.kind)||other.canceled||scheduleKey(other)!==key)return false;
+  if(occurs(other,r.date)||occurs(r,other.date))return true;
+  if(!r.repeat||!other.repeat||!r.until||!other.until)return false;
+  const first=r.date>other.date?r.date:other.date;
+  const last=r.until<other.until?r.until:other.until;
+  for(let d=first;d<=last;d=shift(d,1))if(occurs(r,d)&&occurs(other,d))return true;
+  return false;
+ });
+}
+function uniqueDailySchedule(items,d){
+ const unique=new Map();
+ for(const r of items){
+  if(r.canceled)continue;
+  const key=scheduleKey(r);
+  const prior=unique.get(key);
+  if(!prior||Number(Boolean(r.eligible))*2+Number(Boolean(r.done?.[d]))>
+    Number(Boolean(prior.eligible))*2+Number(Boolean(prior.done?.[d])))unique.set(key,r);
+ }
+ return [...unique.values()];
+}
+function classifyLegacySchedule(items){
+ let changed=false;
+ for(const r of items){
+  if(r.kind!=='Event'||r.explicitScheduleType)continue;
+  const title=scheduleTitle(r);
+  let kind,type;
+  const uncategorized=r.category==='Personal'||r.category==='General'||!r.category;
+  if(r.category==='Basketball'||(uncategorized&&/^(?:(?:basketball|team) (?:practice|game|lift|workout)\b|practice$)/.test(title))){
+   r.category='Basketball';
+   if(/\b(?:team|basketball) lift\b/.test(title)){kind='Team event';type='Team lift'}
+   else if(/\b(?:practice|scrimmage|game)\b/.test(title)){kind='Team event';type=/\bpractice\b/.test(title)?'Practice':'Game'}
+   else if(/\b(?:personal )?workout\b/.test(title))kind='Workout';
+  }
+  if(r.category==='College'||(uncategorized&&/^college (?:class|lecture|lab|exam|quiz|assignment|homework)\b/.test(title))){
+   r.category='College';
+   if(/\b(?:exam|quiz|midterm|final exam)\b/.test(title))kind='Exam';
+   else if(/\b(?:assignment|homework)\b/.test(title))kind='Assignment';
+   else if(/\b(?:class|lecture|lab)\b/.test(title))kind='Class';
+  }
+  if((r.category==='Business'&&/\bshift\b/.test(title))||(uncategorized&&/^work shift\b/.test(title))){kind='Work shift';r.category='Business'}
+  if((r.category==='Health'&&/\brecovery routine\b/.test(title))||(uncategorized&&/^recovery routine\b/.test(title))){kind='Recovery routine';r.category='Health'}
+  if(!kind)continue;
+  r.kind=kind;
+  if(type)r.type=type;
+  changed=true;
+ }
+ return changed;
+}
+
 const autoTitle=new Set(['Nutrition','Water','Sleep','Weight','Recovery','Journal','Shooting']);
 const rows=()=>db.rows;
 function isHabitAt(r,d){
@@ -75,7 +157,7 @@ function isHabitAt(r,d){
  return r.repeat==='Weekly'?dateAt(d).getDay()===dateAt(r.date).getDay():r.repeat==='Monthly'?dateAt(d).getDate()===dateAt(r.date).getDate():r.repeat==='Yearly'?d.slice(5)===r.date.slice(5):true;
 }
 const calendarAt=(d,filter=()=>true)=>rows().filter(r=>calendarKinds.has(r.kind)&&filter(r)&&occurs(r,d)).sort((a,b)=>(a.time||'99').localeCompare(b.time||'99'));
-const dailyAt=d=>[...calendarAt(d),...rows().filter(r=>r.kind==='Habit'?isHabitAt(r,d):r.kind==='Journal'&&r.date===d)];
+const dailyAt=d=>[...uniqueDailySchedule(calendarAt(d),d),...rows().filter(r=>r.kind==='Habit'?isHabitAt(r,d):r.kind==='Journal'&&r.date===d)];
 const scoreAt=d=>score(dailyAt(d),d,db.weighted);
 const doneOn=(r,d)=>r.done?.[d]||(r.kind==='Journal'&&r.eligible&&r.notes?.trim());
 const badge=(c)=>'<i class="dot" style="--color:'+colors[c]+'" aria-hidden="true"></i>';
@@ -92,12 +174,12 @@ function details(r,d){
  if(r.kind==='Shooting')x.push(r.shot,r.makes+'/'+r.attempts,pct(r.makes,r.attempts)===null?'':pct(r.makes,r.attempts)+'%');
  if(r.kind==='Nutrition')x.push((r.calories||0)+' kcal',(r.protein||0)+'g protein',(r.carbs||0)+'g carbs',(r.fats||0)+'g fat');
  if(r.kind==='Water'||r.kind==='Weight')x.push(r.amount+(r.kind==='Water'?' oz':' lb'));
- if(r.kind==='Sleep'&&r.bedtime&&r.wake){const m=t=>Number(t.slice(0,2))*60+Number(t.slice(3));x.push(((m(r.wake)-m(r.bedtime)+1440)%1440/60).toFixed(1)+' hours')}
+ if(r.kind==='Sleep'&&r.bedtime&&r.wake){const m=t=>Number(t.slice(0,2))*60+Number(t.slice(3));x.push([displayTime(r.bedtime),displayTime(r.wake)].filter(Boolean).join(' – '),((m(r.wake)-m(r.bedtime)+1440)%1440/60).toFixed(1)+' hours')}
  if(r.kind==='Goal'&&r.target)x.push((r.value||0)+' / '+r.target+' '+(r.units||''));
  if(r.kind==='Habit'){if(r.target)x.push((r.logs?.[d]||0)+' / '+r.target+' '+(r.units||''));let streak=0;for(let n=0;n<366;n++){const at=shift(d,-n);if(at<r.date)break;if(!isHabitAt(r,at))continue;if(!r.done?.[at]){if(n===0)continue;break}streak++}x.push(streak+' day streak')}
  if(r.kind==='Project'){const tasks=rows().filter(t=>t.kind==='Project task'&&t.project===r.id);x.push(r.status,tasks.filter(t=>Object.values(t.done||{}).some(Boolean)).length+'/'+tasks.length+' tasks')}
  if(r.kind==='Note'||r.kind==='Journal')x.push((r.notes||'').slice(0,130));
- return [r.kind,r.time?(r.time+(r.end?'–'+r.end:'')):'',r.date&&r.date!==d?format(r.date):'',r.priority==='High'?'High priority':'',r.canceled?'Canceled':'',...x].filter(Boolean).join(' · ');
+ return [r.kind==='Team event'?r.type||'Practice':r.kind,[displayTime(r.time),displayTime(r.end)].filter(Boolean).join(' – '),r.date&&r.date!==d?format(r.date):'',r.priority==='High'?'High priority':'',r.canceled?'Canceled':'',...x].filter(Boolean).join(' · ');
 }
 function list(items,d,empty='Nothing here yet.'){
  return items.length?items.map(r=>{const on=d||r.date||today;const token=r.id+'|'+on;const checked=doneOn(r,on);return '<div class="row"><div>'+badge(r.category)+' <strong class="'+(checked?'done':'')+'">'+esc(r.title)+'</strong><br><small>'+esc(details(r,d))+'</small></div><div class="actions">'+(checkable.has(r.kind)&&!r.canceled&&r.kind!=='Recovery routine'?'<button type="button" class="entry-check" aria-label="'+(checked?'Mark incomplete':'Complete')+' '+esc(r.title)+'" aria-pressed="'+!!checked+'" data-act="toggle" data-value="'+esc(token)+'">'+(checked?'✓':'○')+'</button>':'')+
@@ -105,11 +187,11 @@ function list(items,d,empty='Nothing here yet.'){
  (r.kind==='Recovery routine'&&!r.canceled?button(checked?'Review':'Check off','recoveryRun',token):'')+
  (r.kind==='Recovery template'?button('Schedule','recoverySchedule',r.id):'')+
  (r.kind.includes('template')&&r.kind!=='Recovery template'?button('Use','template',r.id):'')+
- ((r.kind==='Workout'||r.kind==='Lift')?button('Log','run',token):'')+
- (r.kind==='Song'?button(r.status==='Released'?'Reverse':'Release','release',r.id):'')+
+ ((r.kind==='Workout'||r.kind==='Lift')&&!r.canceled?button('Log','run',token):'')+
+ (r.kind==='Song'&&!r.canceled?button(r.status==='Released'?'Reverse':'Release','release',r.id):'')+
  button('Edit','edit',r.id)+'</div></div>'}).join(''):'<p class="empty">'+empty+'</p>';
 }
-function calendar(filter=()=>true,mode=view,kind='Event'){
+function calendar(filter=()=>true,mode=view,kind=''){
  const c=dateAt(cursor), year=c.getFullYear(), month=c.getMonth();
  const first=day(new Date(year,month,1)), length=new Date(year,month+1,0).getDate();
  const weekday=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
@@ -118,7 +200,7 @@ function calendar(filter=()=>true,mode=view,kind='Event'){
  if(mode==='Month') body='<div class="calendar">'+weekday.map(w=>'<small>'+w+'</small>').join('')+'<span></span>'.repeat(dateAt(first).getDay())+Array.from({length},(_,i)=>cell(shift(first,i))).join('')+'</div>';
  if(mode==='Week'){const start=shift(cursor,-c.getDay());body='<div class="calendar">'+weekday.map(w=>'<small>'+w+'</small>').join('')+Array.from({length:7},(_,i)=>cell(shift(start,i))).join('')+'</div>'}
  if(mode==='Year')body='<div class="sections">'+Array.from({length:12},(_,m)=>button(format(day(new Date(year,m,1)),{month:'short'}),'month',day(new Date(year,m,1)))).join('')+'</div>';
- return '<div class="toolbar"><h3>'+esc(mode==='Year'?year:format(cursor,mode==='Day'?{month:'long',day:'numeric',year:'numeric'}:{month:'long',year:'numeric'}))+'</h3><div class="actions">'+button('‹','move','-1')+button('Today','date',today)+button('›','move','1')+'</div></div>'+body+'<div class="row"><strong>'+esc(format(selected,{weekday:'long',month:'short',day:'numeric'}))+'</strong>'+button('+ Add','add',kind)+'</div>'+list(calendarAt(selected,filter),selected,'Nothing scheduled for this date.');
+ return '<div class="toolbar"><h3>'+esc(mode==='Year'?year:format(cursor,mode==='Day'?{month:'long',day:'numeric',year:'numeric'}:{month:'long',year:'numeric'}))+'</h3><div class="actions">'+button('‹','move','-1')+button('Today','date',today)+button('›','move','1')+'</div></div>'+body+'<div class="row"><strong>'+esc(format(selected,{weekday:'long',month:'short',day:'numeric'}))+'</strong>'+(kind==='Team event'?button('+ Add','add',kind):button('+ Add','schedulePicker',kind))+'</div>'+list(calendarAt(selected,filter),selected,'Nothing scheduled for this date.');
 }
 const epoch='2026-01-01';
 const initialQuotes=QUOTES.map((text,i)=>({id:'q'+i,text}));
@@ -256,14 +338,14 @@ function subpage(){
  if(section==='Quotes')return top+card('Quote collection',button('+ Add quote','quote')+'<form id="search"><div class="row"><input name="query" value="'+esc(query)+'" aria-label="Search quotes" placeholder="Search quotes"><button>Search</button></div></form>'+collection().filter(q=>q.text.toLowerCase().includes(query.toLowerCase())).sort((a,b)=>Number(db.favorites.includes(b.id))-Number(db.favorites.includes(a.id))).map(q=>'<div class="row"><span>'+esc(q.text)+'</span><div class="actions">'+button(db.favorites.includes(q.id)?'♥':'♡','favorite',q.id)+button('Edit','quote',q.id)+'</div></div>').join(''));
  const items=filtered(), kinds=group[section];
  const controls='<div class="toolbar"><div class="actions">'+kinds.map(k=>button('+ '+k,'add',k,'primary')).join('')+'</div><form id="search"><div class="actions"><input name="query" value="'+esc(query)+'" aria-label="Search entries" placeholder="Search"><button>Search</button></div></form></div>';
- if(section==='Team Schedule'||section==='College Schedule')return top+card(section,'<div class="sections">'+button('Month','view','Month')+button('Week','view','Week')+'</div>'+calendar(r=>kinds.includes(r.kind),view==='Week'?'Week':'Month',kinds[0]));
+ if(section==='Team Schedule'||section==='College Schedule')return top+card(section,'<div class="sections">'+button('Month','view','Month')+button('Week','view','Week')+'</div>'+calendar(r=>kinds.includes(r.kind),view==='Week'?'Week':'Month',section==='College Schedule'?'college':kinds[0]));
  if(section==='Music'){
   const released=items.filter(r=>r.status==='Released').sort((a,b)=>Number(b.streams||0)-Number(a.streams||0));
   return top+controls+'<div class="grid">'+card('Finished and unreleased',list(items.filter(r=>r.status==='Unreleased')))+card('Released',metric('Combined streams',released.reduce((n,r)=>n+Number(r.streams||0),0).toLocaleString())+list(released))+'</div><div class="sections">'+button('Music Notes','section','Music Notes')+'</div>';
  }
  if(section==='College'){
-  const buckets={'Overdue':[],'Today':[],'Tomorrow':[],'Next 7 days':[],'Upcoming':[],'Completed':[]};
-  for(const r of [...items].reverse()){const label=doneOn(r,r.date)?'Completed':r.date<today?'Overdue':r.date===today?'Today':r.date===shift(today,1)?'Tomorrow':r.date<=shift(today,7)?'Next 7 days':'Upcoming';buckets[label].push(r)}
+  const buckets={'Overdue':[],'Today':[],'Tomorrow':[],'Next 7 days':[],'Upcoming':[],'Completed':[],'Canceled':[]};
+  for(const r of [...items].reverse()){const label=r.canceled?'Canceled':doneOn(r,r.date)?'Completed':r.date<today?'Overdue':r.date===today?'Today':r.date===shift(today,1)?'Tomorrow':r.date<=shift(today,7)?'Next 7 days':'Upcoming';buckets[label].push(r)}
   return top+'<div class="sections">'+button('College Schedule','section','College Schedule')+button('My Courses','section','My Courses')+button('Study Planner','section','Study Planner')+button('College Notes','section','College Notes')+'</div>'+controls+'<div class="grid">'+Object.entries(buckets).map(([label,entries])=>card(label,list(entries))).join('')+'</div>';
  }
  if(section==='My Courses'){
@@ -287,30 +369,94 @@ function render(){
  main.innerHTML='<header><div><p class="hero-label">'+esc(format(today,{weekday:'long',month:'long',day:'numeric'}))+'</p><h1>'+esc(page==='Home'?'Your day':page)+'</h1></div>'+button('+ Quick Add','add','','primary header-add')+'</header>'+
  (page==='Home'?home():page==='Calendar'?'<div class="sections">'+['Day','Week','Month','Year'].map(k=>'<button class="chip" aria-pressed="'+(k===view)+'" data-act="view" data-value="'+k+'">'+k+'</button>').join('')+'<select id="calendarFilter" aria-label="Calendar category" style="width:auto">'+['All',...Object.keys(colors)].map(c=>'<option '+(category===c?'selected':'')+'>'+c+'</option>').join('')+'</select></div>'+card('Schedule',calendar(r=>category==='All'||r.category===category)):subpage());
 }
+const clockFields=new Set(['time','end','bedtime','wake','journalTime']);
+const clockHours=Array.from({length:12},(_,i)=>String(i+1));
+const clockMinutes=Array.from({length:60},(_,i)=>String(i).padStart(2,'0'));
+const clockPeriods=['AM','PM'];
+function clockParts(value){
+ const match=/^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
+ if(!match)return null;
+ const hour=Number(match[1]);
+ return {hour:String(hour%12||12),minute:match[2],period:hour<12?'AM':'PM'};
+}
+function displayTime(value){
+ const parts=clockParts(value);
+ return parts?parts.hour+':'+parts.minute+' '+parts.period:'';
+}
+function storedTime(hour,minute,period){
+ return String(Number(hour)%12+(period==='PM'?12:0)).padStart(2,'0')+':'+minute;
+}
+function clockField(name,value,required){
+ const title=names[name]||{bedtime:'Bedtime',wake:'Wake time',journalTime:'Journal reminder time'}[name];
+ const parts=clockParts(value)||{hour:'',minute:'00',period:''};
+ function select(part,options,placeholder){
+  return '<select name="'+name+'-'+part+'" data-clock-part="'+part+'" aria-label="'+esc(title)+' '+part+'" style="padding-inline:4px"'+(required&&part!=='minute'?' required':'')+'>'+
+   (placeholder?'<option value="">'+placeholder+'</option>':'')+
+   options.map(option=>'<option'+(option===parts[part]?' selected':'')+'>'+option+'</option>').join('')+'</select>';
+ }
+ return '<fieldset class="wide" data-clock="'+name+'" style="grid-column:1/-1;min-width:0;margin:0;padding:0;border:0"><legend style="padding:0;font-size:.91rem;margin-bottom:6px">'+esc(title)+'</legend>'+
+  '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">'+select('hour',clockHours,'Hour')+select('minute',clockMinutes)+select('period',clockPeriods,'AM/PM')+'</div></fieldset>';
+}
+function formValues(form){
+ const values=Object.fromEntries(new FormData(form));
+ for(const group of form.querySelectorAll('[data-clock]')){
+  const name=group.dataset.clock;
+  const hour=values[name+'-hour'], minute=values[name+'-minute'], period=values[name+'-period'];
+  if(!hour&&(period||minute!=='00')||hour&&!period){
+   const missing=group.querySelector('[data-clock-part="'+(!hour?'hour':'period')+'"]');
+   missing.setCustomValidity(!hour?'Choose an hour.':'Choose AM or PM.');
+   missing.reportValidity();
+   return null;
+  }
+  values[name]=hour?storedTime(hour,minute,period):'';
+  for(const part of ['hour','minute','period'])delete values[name+'-'+part];
+ }
+ return values;
+}
 function label(name,input){return '<label class="'+(['notes','drillText','milestones','title'].includes(name)?'wide':'')+'">'+esc(names[name]||name[0].toUpperCase()+name.slice(1))+input+'</label>'}
 function field(k,v,opts=null,extra=''){
+ if(clockFields.has(k))return clockField(k,v,extra.includes('required'));
  if(opts)return label(k,'<select name="'+k+'" '+extra+'>'+opts.map(opt=>{const [value,title]=Array.isArray(opt)?opt:[opt,opt||'None'];return '<option value="'+esc(value)+'" '+(String(v??'')===String(value)?'selected':'')+'>'+esc(title)+'</option>'}).join('')+'</select>');
  if(['eligible','home','canceled','disabled'].includes(k))return label(k,'<input type="checkbox" name="'+k+'" '+(v?'checked':'')+'>');
  if(['notes','drillText','milestones'].includes(k))return label(k,'<textarea name="'+k+'" '+extra+'>'+esc(v)+'</textarea>');
- const type=['date','until'].includes(k)?'date':['time','end','bedtime','wake','journalTime'].includes(k)?'time':num.has(k)?'number':'text';
+ const type=['date','until'].includes(k)?'date':num.has(k)?'number':'text';
  return label(k,'<input type="'+type+'" name="'+k+'" value="'+esc(v)+'" '+(type==='number'?'step="any" ':'')+extra+'>');
 }
 function open(title,body,onSubmit,footer='',autosave=null,submitLabel='Save'){
- dialog.innerHTML='<form><div class="toolbar"><h2>'+esc(title)+'</h2>'+button('Close','close')+'</div>'+body+'<div class="toolbar">'+footer+'<button class="primary">'+submitLabel+'</button></div></form>';
+ dialog.innerHTML='<form><div class="toolbar"><h2>'+esc(title)+'</h2>'+button('Close','close')+'</div>'+body+'<div data-dialog-status role="status"></div><div class="toolbar">'+footer+'<button class="primary">'+submitLabel+'</button></div></form>';
  if(!dialog.open)dialog.showModal();
  const form=dialog.querySelector('form');
  if(autosave)form.addEventListener('input',()=>autosave(Object.fromEntries(new FormData(form))));
- form.onsubmit=e=>{e.preventDefault();if(onSubmit(Object.fromEntries(new FormData(form)))===false)return;dialog.close();render()};
+ form.addEventListener('change',e=>{
+  const group=e.target.closest('[data-clock]');
+  if(!group)return;
+  for(const select of group.querySelectorAll('select'))select.setCustomValidity('');
+  if(e.target.dataset.clockPart==='hour'&&!e.target.value){
+   group.querySelector('[data-clock-part="minute"]').value='00';
+   group.querySelector('[data-clock-part="period"]').value='';
+  }
+ });
+ form.onsubmit=e=>{
+  e.preventDefault();
+  const values=formValues(form);
+  if(!values||onSubmit(values)===false)return;
+  dialog.close();render();
+ };
 }
 function entry(kind,existing=null,prefill={}){
  if(!def[kind])return;
  const [defaultCategory,fieldString]=def[kind], fields=fieldString.split(' ');
+ if(calendarKinds.has(kind)&&!fields.includes('canceled'))fields.push('canceled');
+ if(existing?.repeat&&!fields.includes('repeat'))fields.push('repeat','until');
+ if(existing?.time&&!fields.includes('time')&&calendarKinds.has(kind))fields.push('time');
+ if(existing?.end&&!fields.includes('end')&&calendarKinds.has(kind))fields.push('end');
  const c=section==='Basketball Notes'||section==='Basketball Goals'?'Basketball':section.endsWith(' Notes')?section.split(' ')[0]:defaultCategory;
  const r={date:selected,category:c,priority:'Normal',eligible:['Task','Assignment','Workout','Lift','Habit'].includes(kind),home:true,status:kind==='Song'?'Unreleased':'Active',mode:'Solo',...existing,...prefill};
  const titleField=autoTitle.has(kind)?'':field('title',r.title,null,'required');
  const fixedCategory=!['Task','Event','Goal','Note'].includes(kind);
- const requiredDate=fields.includes('date')&&!['Song','Goal','Project task'].includes(kind);
+ const requiredDate=fields.includes('date')&&(prefill.requireScheduleDate||!['Song','Goal','Project task'].includes(kind));
  let entryId=existing?.id||prefill.id||uid();
+ const priorRoutineWithoutSteps=()=>existing?.kind==='Recovery routine'&&!drills(existing.drillText||'').length;
  function record(values,quiet=false){
   for(const k of ['eligible','home','canceled','disabled'])if(fields.includes(k))values[k]=values[k]==='on';
   if(kind==='Recovery'){
@@ -318,7 +464,7 @@ function entry(kind,existing=null,prefill={}){
    Wellness.regions.forEach((_,i)=>delete values['area'+i]);
   }
   if(!quiet){
-   if(kind.startsWith('Recovery ')&&!drills(values.drillText||'').length){toast('Add at least one routine step.');return false}
+   if(kind.startsWith('Recovery ')&&!drills(values.drillText||'').length&&!priorRoutineWithoutSteps()){toast('Add at least one routine step.');return false}
    if(kind==='Recovery'&&[values.soreness,values.energy,values.fatigue].some(v=>!Number.isInteger(Number(v))||Number(v)<1||Number(v)>10)){toast('Choose a whole-number rating from 1 to 10.');return false}
    if(values.time&&values.end&&values.end<=values.time){toast('End time must be after start time.');return false}
    if(values.repeat&&kind!=='Habit'&&(!values.until||values.until<values.date)){toast('Choose an end date for the recurring series.');return false}
@@ -328,7 +474,19 @@ function entry(kind,existing=null,prefill={}){
   }
   let prior=rows().find(x=>x.id===entryId);
   if((!prior||kind==='Recovery')&&['Nutrition','Weight','Sleep','Journal','Recovery'].includes(kind)){const duplicate=rows().find(x=>x.kind===kind&&x.date===values.date&&x.id!==entryId);if(kind==='Recovery'&&prior&&duplicate){toast('This date already has a recovery check-in. Edit that entry separately.');return false}prior=duplicate||prior;if(duplicate&&!quiet&&!confirm('Replace the existing entry for this date?'))return false;if(prior)entryId=prior.id}
-  const a={...prior,...values,id:entryId,kind,category:values.category||r.category,title:values.title||(kind==='Shooting'?values.shot:kind)};
+  const a={...prior,...values,id:entryId,kind,category:values.category||(fixedCategory&&existing?.kind!==kind?defaultCategory:r.category),title:values.title||(kind==='Shooting'?values.shot:kind)};
+  if(prefill.requireScheduleDate)a.explicitScheduleType=true;
+  if(!quiet&&a.date&&calendarKinds.has(kind)&&!a.canceled&&
+     (!prior||prior.canceled||a.date!==prior.date||a.repeat!==prior.repeat||a.until!==prior.until||scheduleKey(a)!==scheduleKey(prior))&&duplicateSchedule(a)){
+   dialog.querySelector('[data-dialog-status]').textContent='This event is already on your schedule. Edit the existing entry instead.';return false;
+  }
+  if(prior?.date&&a.date&&prior.date!==a.date&&!prior.repeat&&!a.repeat){
+   for(const key of ['done','sessions','recoveryChecks']){
+    if(!Object.hasOwn(a[key]||{},prior.date))continue;
+    a[key]={...a[key],[a.date]:a[key][prior.date]};
+    delete a[key][prior.date];
+   }
+  }
   if(kind==='Recovery routine'&&prior?.drillText!==a.drillText&&a.recoveryChecks){
    const steps=drills(a.drillText);
    a.done=Object.fromEntries(Object.entries(a.recoveryChecks).map(([d,checked])=>[d,steps.every((step,i)=>checked.filter(x=>x===step).length>=steps.slice(0,i+1).filter(x=>x===step).length)]));
@@ -346,7 +504,7 @@ function entry(kind,existing=null,prefill={}){
   }
   if(!quiet&&kind==='Shooting'&&!prior&&rows().some(x=>x.kind===kind&&x.date===a.date&&x.shot===a.shot&&Number(x.makes)===Number(a.makes)&&Number(x.attempts)===Number(a.attempts))&&!confirm('An identical shooting log exists. Save another?'))return false;
   if(prior)db.rows=db.rows.map(x=>x.id===entryId?a:x);else db.rows.push(a);
-  reconcile(rows(),today);save();if(!quiet)toast('Saved');return true;
+  reconcile(rows().filter(r=>!r.canceled),today);save();if(!quiet)toast('Saved');return true;
  }
  const body=(kind.startsWith('Recovery ')?recoverySafety:'')+(kind==='Journal'?'<p class="muted">'+esc(promptFor(r.date||today))+'</p>':'')+'<div class="fields">'+titleField+
  (fixedCategory?'':field('category',r.category,kind==='Note'?['General','Basketball','Music','Business','College']:option.category))+
@@ -355,12 +513,12 @@ function entry(kind,existing=null,prefill={}){
    if(['soreness','energy','fatigue'].includes(k))return field(k,r[k],['',...Array.from({length:10},(_,i)=>i+1)],'required');
    if(k==='repeat'&&kind==='Habit')return field(k,r[k]||'Daily',['Daily','Weekly','Monthly','Yearly']);
    const opts=k==='course'||k==='project'?[['','None'],...rows().filter(x=>x.kind===(k==='course'?'Course':'Project')).map(x=>[x.id,x.title])]:k==='status'?(kind==='Song'?['Unreleased','Released']:['Active','Completed']):option[k];
-   return (kind.startsWith('Recovery ')&&k==='drillText'?field(k,r[k],null,'placeholder="Exercise — duration — instructions" aria-label="Routine steps" required'):field(k,r[k],opts,(k==='date'&&kind==='Journal'&&existing?'readonly ':'')+(k==='date'&&requiredDate||['amount','shot','makes','attempts','bedtime','wake'].includes(k)?'required ':'')+(num.has(k)&&k!=='value'?'min="0" ':'')));
+   return (kind.startsWith('Recovery ')&&k==='drillText'?field(k,r[k],null,'placeholder="Exercise — duration — instructions" aria-label="Routine steps"'+(priorRoutineWithoutSteps()?'':' required')+''):field(k,r[k],opts,(k==='date'&&kind==='Journal'&&existing?'readonly ':'')+(k==='date'&&requiredDate||['amount','shot','makes','attempts','bedtime','wake'].includes(k)?'required ':'')+(num.has(k)&&k!=='value'?'min="0" ':'')));
  }).join('')+'</div>';
- open((existing?'Edit ':'Add ')+kind.toLowerCase(),body,record,existing?button('Delete','delete',existing.id):'',['Journal','Note'].includes(kind)?values=>{if(values.notes?.trim()&&(kind==='Journal'||values.title?.trim()))record(values,true)}:null);
+ open((existing?'Edit ':'Add ')+kind.toLowerCase(),body,record,existing?button('Delete','delete',existing.id)+(kind==='Event'?button('Change event type','scheduleReclassify',existing.id):''):'',['Journal','Note'].includes(kind)?values=>{if(values.notes?.trim()&&(kind==='Journal'||values.title?.trim()))record(values,true)}:null);
 }
 function settings(){
- open('Settings','<div class="fields">'+field('theme',db.theme,[['light','Light Mode'],['dark','Dark Mode'],['ocean','Blue Mode']])+field('journalTime',db.journalTime,null,'placeholder="HH:MM"')+
+ open('Settings','<div class="fields">'+field('theme',db.theme,[['light','Light Mode'],['dark','Dark Mode'],['ocean','Blue Mode']])+field('journalTime',db.journalTime)+
  '<label>Show score<input type="checkbox" name="showScore" '+(db.showScore?'checked':'')+'></label><label>Weight scores by priority<input type="checkbox" name="weighted" '+(db.weighted?'checked':'')+'></label></div>'+
  '<h3>Home layout</h3>'+db.dashboard.map((c,i)=>'<div class="row"><label>'+c+'<input type="checkbox" name="show'+i+'" '+(!db.hidden.includes(c)?'checked':'')+'></label><div class="actions">'+(i?button('Pin first','order',i):'')+(i<db.dashboard.length-1?button('Move down','down',i):'')+'</div></div>').join('')+
  '<div class="row">'+button('Export backup','export')+'<label>Restore backup<input type="file" id="importFile" accept="application/json,.json"></label></div>',
@@ -431,6 +589,8 @@ document.addEventListener('click',e=>{
   dialog.querySelector('textarea').focus();return;
  }
  else if(act==='close'){dialog.close();render();return}
+ else if(act==='schedulePicker'){schedulePicker(null,value);return}
+ else if(act==='scheduleReclassify'&&r){schedulePicker(r);return}
  else if(act==='add'){
   if(value)entry(value);else{
    dialog.innerHTML='<div class="toolbar"><h2>Quick Add</h2>'+button('Close','close')+'</div><div class="sections">'+Object.keys(def).map(k=>button(esc(k),'add',k)).join('')+'</div>';if(!dialog.open)dialog.showModal();
@@ -494,6 +654,9 @@ document.addEventListener('submit',e=>{
  render();
 });
 document.addEventListener('change',async e=>{
+ if(e.target.name==='scheduleCategory'){
+  dialog.querySelector('[name=scheduleType]').innerHTML=scheduleOptions(e.target.value);
+ }
  if(e.target.name==='theme'&&dialog.contains(e.target)){db.theme=e.target.value;applyTheme();save()}
  if(e.target.name?.match(/^area\d+$/))dialog.querySelector('[data-act=bodySpot][data-value="'+e.target.name.slice(4)+'"]').setAttribute('aria-pressed',e.target.checked);
  if(e.target.id==='calendarFilter'){category=e.target.value;render()}
@@ -506,13 +669,15 @@ document.addEventListener('change',async e=>{
    if(!confirm('Replace local data with this backup?'))return;
    const restored={...blank(),...incoming};
    delete restored.cloudConflict;delete restored.cloudDirty;delete restored.cloudRevision;
-   reconcile(restored.rows,today);
+   classifyLegacySchedule(restored.rows);
+   reconcile(restored.rows.filter(r=>!r.canceled),today);
    if(!save(restored))return;
    db=restored;dialog.close();render();toast('Backup restored');
   }catch{toast('Could not read this LifeOS backup.')}
  }
 });
-if(reconcile(rows(),today))save();
+const classified=classifyLegacySchedule(rows());
+if(reconcile(rows().filter(r=>!r.canceled),today)||classified)save();
 render();
-setInterval(()=>{const date=day();if(date!==today){if(selected===today)selected=cursor=date;today=date;reconcile(rows(),today);save();if(!dialog.open&&!document.querySelector('#quickNote textarea')?.value)render()}},30000);
+setInterval(()=>{const date=day();if(date!==today){if(selected===today)selected=cursor=date;today=date;reconcile(rows().filter(r=>!r.canceled),today);save();if(!dialog.open&&!document.querySelector('#quickNote textarea')?.value)render()}},30000);
 if('serviceWorker' in navigator && /^https?:$/.test(location.protocol))navigator.serviceWorker.register('./sw.js').catch(()=>{});

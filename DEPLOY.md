@@ -6,6 +6,8 @@ This local-only build uses plain HTML, CSS and JavaScript. Hosting on GitHub Pag
 
 If you have existing LifeOS entries, open your current copy and choose **Settings → Export backup**. Keep the resulting JSON file somewhere private so you can restore it on your iPhone. The ZIP contains the app, with no personal records from your old browser.
 
+If LifeOS is already on GitHub Pages, upload the extracted files to the root of your existing repository and commit them together. Keep the same Pages URL to retain access to your locally saved records.
+
 ## Publish when you’re ready
 
 1. Unzip the download. Use the folder where you can see `index.html`, `app.js`, `sw.js` and `manifest.webmanifest`.
