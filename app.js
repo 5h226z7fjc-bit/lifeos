@@ -1,0 +1,518 @@
+const {day,dateAt,shift,occurs,score,pct,overlaps,drills,reconcile,balance}=Core;
+const key='lifeos-v1';
+const blank=()=>({rows:[],quickDraft:{notes:'',category:'General'},dismissedHabits:[],theme:'light',weighted:false,showScore:true,anchor:{amount:0,ids:[]},quoteOffset:0,favorites:[],quoteEdits:{},quoteHidden:[],quoteAdded:[],dashboard:['Calendar','Checklist','Quick Note','Journal'],hidden:[]});
+let db;
+try{db=Object.assign(blank(),JSON.parse(localStorage.getItem(key)))}catch{db=blank()}
+let focusUntil=0,focusInterval;
+let today=day(),selected=today, cursor=today, page='Home', section='', view='Month', category='All', query='', period=30;
+const nav=document.querySelector('#nav'), main=document.querySelector('#main'), dialog=document.querySelector('#dialog');
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const uid=()=>globalThis.crypto?.randomUUID?.()||Math.random().toString(36).slice(2)+Date.now();
+const format=(s,opts={month:'long',day:'numeric'})=>dateAt(s).toLocaleDateString(undefined,opts);
+const toast=(message)=>{const el=document.querySelector('#toast');el.textContent=message;clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.textContent='',3000)};
+function save(state=db){
+ try{localStorage.setItem(key,JSON.stringify(state));return true}
+ catch{toast('Could not save on this device. Export a backup before closing.');return false}
+}
+const colors={Basketball:'#4285db',College:'#9362db',Music:'#d88134',Business:'#3b9861',Health:'#22a69e',Personal:'#d86898',Important:'#dc5656',General:'#81938a'};
+const tabs=[
+ ['Home','Home','M3 10l9-7 9 7v10h-6v-6H9v6H3z'],
+ ['Calendar','Calendar','M4 6h16v15H4z M4 10h16 M8 3v5 M16 3v5'],
+ ['Basketball & Training','Hoops','M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z M6 6l12 12 M18 6L6 18 M12 3a9 9 0 0 0 9 9 M3 12a9 9 0 0 1 9 9'],
+ ['Health','Health','M12 20C7 17 3 13 3 8a4 4 0 0 1 9-1 4 4 0 0 1 9 1c0 5-4 9-9 12z'],
+ ['Productivity','Plan','M4 5h16v15H4z M7 10l2 2 3-4 M14 10h3 M8 16h9'],
+ ['Progress','Progress','M4 20h16 M6 16v-3 M12 16V9 M18 16V4']
+];
+const groups={
+'Basketball & Training':{'Team Schedule':['Team event'],'Personal Workouts':['Workout','Workout template'],'Basketball Notes':['Note'],'Weight Room':['Lift','Lift template'],'Shooting Tracker':['Shooting'],'Game Stats':['Game'],'Basketball Goals':['Goal']},
+Health:{Habits:['Habit'],Nutrition:['Nutrition'],Hydration:['Water'],Sleep:['Sleep'],'Body Weight':['Weight'],Recovery:['Recovery','Recovery template','Recovery routine']},
+Productivity:{College:['Assignment','Exam'],'College Schedule':['Class','Assignment','Exam'],'My Courses':['Course'],'Study Planner':['Study'],'College Notes':['Note'],Music:['Song'],'Music Notes':['Note'],'Business & Work':['Project','Project task','Work shift'],'Business Notes':['Note'],Finances:['Transaction'],'General Notes':['Note']},
+Progress:{Overview:[],Goals:['Goal'],'Private Journal':['Journal'],Quotes:[]}
+};
+const def={
+Task:['Personal','date time end priority eligible canceled notes'],
+Event:['Personal','date time end repeat until priority eligible canceled notes'],
+Assignment:['College','course date time priority eligible grade possible notes'],
+Exam:['College','course date time priority eligible grade possible notes'],
+Class:['College','date time end repeat until notes canceled'],
+'Team event':['Basketball','type date time end repeat until notes canceled'],
+Workout:['Basketball','date time end duration mode priority eligible canceled drillText notes'],
+'Workout template':['Basketball','mode drillText notes'],
+Lift:['Basketball','date time end priority eligible canceled drillText notes'],
+'Lift template':['Basketball','drillText notes'],
+Shooting:['Basketball','date shot makes attempts notes'],
+Game:['Basketball','date minutes points rebounds assists steals blocks turnovers fgM fgA threeM threeA ftM ftA notes'],
+Habit:['Health','disabled date until repeat weekdays priority eligible home target units notes'],
+Nutrition:['Health','date calories protein carbs fats'],
+Water:['Health','date amount'],
+Sleep:['Health','date bedtime wake quality notes'],
+Weight:['Health','date amount notes'],
+Recovery:['Health','date soreness energy fatigue areas notes'],
+'Recovery template':['Health','drillText notes'],
+'Recovery routine':['Health','date time end eligible canceled drillText notes'],
+Course:['College','credits scale notes'],
+Study:['College','course date time end eligible notes'],
+Song:['Music','date status streams'],
+Project:['Business','status notes'],
+'Project task':['Business','project date priority eligible notes'],
+'Work shift':['Business','date time end repeat until canceled notes'],
+Transaction:['Personal','direction date amount tag notes'],
+Goal:['Personal','date target value units milestones notes'],
+Journal:['Personal','date mood gratitude notes eligible'],
+Note:['General','notes']
+};
+const calendarKinds=new Set(['Task','Event','Assignment','Exam','Class','Team event','Workout','Lift','Study','Song','Project task','Work shift','Goal','Recovery routine']);
+const blockers=new Set(['Task','Event','Class','Team event','Workout','Lift','Study','Work shift','Recovery routine']);
+const checkable=new Set(['Task','Event','Assignment','Exam','Workout','Lift','Study','Project task','Habit','Journal','Recovery routine']);
+const option={category:Object.keys(colors),priority:['Normal','High','Low'],repeat:['','Daily','Weekly','Monthly','Yearly'],mode:['Solo','Partner'],type:['Practice','Game','Team lift','Meeting','Travel'],direction:['Expense','Income']};
+const names={disabled:'Pause habit',soreness:'Soreness (1–10)',energy:'Energy (1–10)',fatigue:'Fatigue (1–10)',repeat:'Frequency',target:'Target (optional)',date:'Date',end:'End time',time:'Start time / due time',until:'End date',eligible:'Counts toward score',home:'Show on Home',drillText:'Drills or sets (one per line)',fgM:'FG makes',fgA:'FG attempts',threeM:'3PT makes',threeA:'3PT attempts',ftM:'FT makes',ftA:'FT attempts',possible:'Points possible',grade:'Points earned',value:'Current value',weekdays:'Days (e.g. Mon Wed Fri)',shot:'Shot category (e.g. Threes)',notes:'Notes / entry',scale:'GPA points (optional)',amount:'Amount'};
+const num=new Set('duration hours target value credits scale grade possible amount minutes points rebounds assists steals blocks turnovers fgM fgA threeM threeA ftM ftA makes attempts calories protein carbs fats quality soreness energy fatigue streams'.split(' '));
+const autoTitle=new Set(['Nutrition','Water','Sleep','Weight','Recovery','Journal','Shooting']);
+const rows=()=>db.rows;
+function isHabitAt(r,d){
+ if((r.disabled&&(!r.pausedSince||d>=r.pausedSince))||(r.pauses||[]).some(([from,to])=>d>=from&&d<to)||d<r.date||(r.until&&d>r.until))return false;
+ if(r.weekdays)return r.weekdays.toLowerCase().split(/[\s,]+/).some(w=>format(d,{weekday:'short'}).toLowerCase()===w.slice(0,3));
+ return r.repeat==='Weekly'?dateAt(d).getDay()===dateAt(r.date).getDay():r.repeat==='Monthly'?dateAt(d).getDate()===dateAt(r.date).getDate():r.repeat==='Yearly'?d.slice(5)===r.date.slice(5):true;
+}
+const calendarAt=(d,filter=()=>true)=>rows().filter(r=>calendarKinds.has(r.kind)&&filter(r)&&occurs(r,d)).sort((a,b)=>(a.time||'99').localeCompare(b.time||'99'));
+const dailyAt=d=>[...calendarAt(d),...rows().filter(r=>r.kind==='Habit'?isHabitAt(r,d):r.kind==='Journal'&&r.date===d)];
+const scoreAt=d=>score(dailyAt(d),d,db.weighted);
+const doneOn=(r,d)=>r.done?.[d]||(r.kind==='Journal'&&r.eligible&&r.notes?.trim());
+const badge=(c)=>'<i class="dot" style="--color:'+colors[c]+'" aria-hidden="true"></i>';
+const button=(label,act,value='',klass='')=>'<button type="button" class="'+klass+'" data-act="'+act+'" data-value="'+esc(value)+'">'+label+'</button>';
+const card=(title,body)=>'<section class="card"><h2>'+title+'</h2>'+body+'</section>';
+function details(r,d){
+ const x=[];
+ if(r.kind==='Workout')x.push(r.mode,r.duration?r.duration+' min':'');
+ if(r.kind==='Recovery')x.push(r.soreness?'Soreness '+r.soreness+'/10':'',r.energy?'Energy '+r.energy+'/10':'',r.fatigue?'Fatigue '+r.fatigue+'/10':'',...(r.areas||[]),(r.notes||'').slice(0,140));
+ if(r.kind==='Recovery routine')x.push((r.recoveryChecks?.[d||r.date]?.length||0)+' / '+drills(r.drillText||'').length+' steps');
+ if(r.kind==='Song')x.push(r.status,r.status==='Released'?Number(r.streams||0).toLocaleString()+' streams':'');
+ if(r.kind==='Transaction')x.push(r.direction,'$'+Number(r.amount).toFixed(2));
+ if(r.kind==='Game')x.push((r.points||0)+' PTS',(r.rebounds||0)+' REB',(r.assists||0)+' AST');
+ if(r.kind==='Shooting')x.push(r.shot,r.makes+'/'+r.attempts,pct(r.makes,r.attempts)===null?'':pct(r.makes,r.attempts)+'%');
+ if(r.kind==='Nutrition')x.push((r.calories||0)+' kcal',(r.protein||0)+'g protein',(r.carbs||0)+'g carbs',(r.fats||0)+'g fat');
+ if(r.kind==='Water'||r.kind==='Weight')x.push(r.amount+(r.kind==='Water'?' oz':' lb'));
+ if(r.kind==='Sleep'&&r.bedtime&&r.wake){const m=t=>Number(t.slice(0,2))*60+Number(t.slice(3));x.push(((m(r.wake)-m(r.bedtime)+1440)%1440/60).toFixed(1)+' hours')}
+ if(r.kind==='Goal'&&r.target)x.push((r.value||0)+' / '+r.target+' '+(r.units||''));
+ if(r.kind==='Habit'){if(r.target)x.push((r.logs?.[d]||0)+' / '+r.target+' '+(r.units||''));let streak=0;for(let n=0;n<366;n++){const at=shift(d,-n);if(at<r.date)break;if(!isHabitAt(r,at))continue;if(!r.done?.[at]){if(n===0)continue;break}streak++}x.push(streak+' day streak')}
+ if(r.kind==='Project'){const tasks=rows().filter(t=>t.kind==='Project task'&&t.project===r.id);x.push(r.status,tasks.filter(t=>Object.values(t.done||{}).some(Boolean)).length+'/'+tasks.length+' tasks')}
+ if(r.kind==='Note'||r.kind==='Journal')x.push((r.notes||'').slice(0,130));
+ return [r.kind,r.time?(r.time+(r.end?'–'+r.end:'')):'',r.date&&r.date!==d?format(r.date):'',r.priority==='High'?'High priority':'',r.canceled?'Canceled':'',...x].filter(Boolean).join(' · ');
+}
+function list(items,d,empty='Nothing here yet.'){
+ return items.length?items.map(r=>{const on=d||r.date||today;const token=r.id+'|'+on;const checked=doneOn(r,on);return '<div class="row"><div>'+badge(r.category)+' <strong class="'+(checked?'done':'')+'">'+esc(r.title)+'</strong><br><small>'+esc(details(r,d))+'</small></div><div class="actions">'+(checkable.has(r.kind)&&!r.canceled&&r.kind!=='Recovery routine'?'<button type="button" class="entry-check" aria-label="'+(checked?'Mark incomplete':'Complete')+' '+esc(r.title)+'" aria-pressed="'+!!checked+'" data-act="toggle" data-value="'+esc(token)+'">'+(checked?'✓':'○')+'</button>':'')+
+ (r.kind==='Note'&&r.category==='Basketball'?button('Convert','convert',r.id):'')+
+ (r.kind==='Recovery routine'&&!r.canceled?button(checked?'Review':'Check off','recoveryRun',token):'')+
+ (r.kind==='Recovery template'?button('Schedule','recoverySchedule',r.id):'')+
+ (r.kind.includes('template')&&r.kind!=='Recovery template'?button('Use','template',r.id):'')+
+ ((r.kind==='Workout'||r.kind==='Lift')?button('Log','run',token):'')+
+ (r.kind==='Song'?button(r.status==='Released'?'Reverse':'Release','release',r.id):'')+
+ button('Edit','edit',r.id)+'</div></div>'}).join(''):'<p class="empty">'+empty+'</p>';
+}
+function calendar(filter=()=>true,mode=view,kind='Event'){
+ const c=dateAt(cursor), year=c.getFullYear(), month=c.getMonth();
+ const first=day(new Date(year,month,1)), length=new Date(year,month+1,0).getDate();
+ const weekday=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+ const cell=d=>{const a=calendarAt(d,filter), dots=[...new Set(a.map(r=>r.category))].slice(0,6);return '<button data-act="date" data-value="'+d+'" class="'+(selected===d?'selected ':'')+(today===d?'today':'')+'" aria-label="'+format(d,{month:'long',day:'numeric',year:'numeric'})+', '+a.length+' items">'+Number(d.slice(-2))+'<span class="dots">'+dots.map(badge).join('')+'</span></button>'};
+ let body='';
+ if(mode==='Month') body='<div class="calendar">'+weekday.map(w=>'<small>'+w+'</small>').join('')+'<span></span>'.repeat(dateAt(first).getDay())+Array.from({length},(_,i)=>cell(shift(first,i))).join('')+'</div>';
+ if(mode==='Week'){const start=shift(cursor,-c.getDay());body='<div class="calendar">'+weekday.map(w=>'<small>'+w+'</small>').join('')+Array.from({length:7},(_,i)=>cell(shift(start,i))).join('')+'</div>'}
+ if(mode==='Year')body='<div class="sections">'+Array.from({length:12},(_,m)=>button(format(day(new Date(year,m,1)),{month:'short'}),'month',day(new Date(year,m,1)))).join('')+'</div>';
+ return '<div class="toolbar"><h3>'+esc(mode==='Year'?year:format(cursor,mode==='Day'?{month:'long',day:'numeric',year:'numeric'}:{month:'long',year:'numeric'}))+'</h3><div class="actions">'+button('‹','move','-1')+button('Today','date',today)+button('›','move','1')+'</div></div>'+body+'<div class="row"><strong>'+esc(format(selected,{weekday:'long',month:'short',day:'numeric'}))+'</strong>'+button('+ Add','add',kind)+'</div>'+list(calendarAt(selected,filter),selected,'Nothing scheduled for this date.');
+}
+const epoch='2026-01-01';
+const initialQuotes=QUOTES.map((text,i)=>({id:'q'+i,text}));
+const collection=()=>[...initialQuotes,...db.quoteAdded].filter(q=>!db.quoteHidden.includes(q.id)).map(q=>({...q,text:db.quoteEdits[q.id]??q.text}));
+function currentQuote(){const q=collection();const n=Math.round((dateAt(today)-dateAt(epoch))/86400000)+db.quoteOffset;return q.length?q[((n%q.length)+q.length)%q.length]:null}
+function quoteCard(){const q=currentQuote();return '<div class="quote"><div><small >DAILY QUOTE</small><p>'+esc(q?.text||'Add a quote to your collection.')+'</p></div><div class="actions">'+(q?button(db.favorites.includes(q.id)?'♥':'♡','favorite',q.id)+button('Skip','skip'):'')+'</div></div>'}
+function home(){
+ const checklist=dailyAt(today).filter(r=>checkable.has(r.kind)&&!r.canceled&&(r.kind!=='Habit'||r.home));
+ const v=scoreAt(today), filled=checklist.length?Math.round(100*checklist.filter(r=>doneOn(r,today)).length/checklist.length):0;
+ const cards={
+ Calendar:card('Calendar',calendar(()=>true,'Month')),
+ Checklist:card('Today’s checklist','<div class="row"><div><strong>'+checklist.filter(r=>doneOn(r,today)).length+' of '+checklist.length+' complete</strong><p class="muted">'+(v===null?'No scored items today':db.showScore?'Score '+v+' / 100':'')+'</p></div><div class="ring" style="--progress:'+filled+'%"><span>'+(checklist.length?Math.round(100*checklist.filter(r=>doneOn(r,today)).length/checklist.length)+'%':'—')+'</span></div></div>'+list(checklist,today,'Add a task or choose which habits appear here.')),
+ 'Quick Note':card('Quick note','<form id="quickNote"><textarea name="notes" required aria-label="Write a note" placeholder="What’s on your mind?">'+esc(db.quickDraft.notes)+'</textarea><div class="row"><select name="category" aria-label="Note destination">'+['General','Basketball','Music','Business','College'].map(c=>'<option '+(c===db.quickDraft.category?'selected':'')+'>'+c+'</option>').join('')+'</select><button class="primary">Save</button></div></form>'),
+ Journal:card('Evening journal','<p class="muted">'+esc(promptFor(today))+'</p><div class="sections">'+button('Open today’s entry','journal')+'</div>')
+ };
+ const visible=db.dashboard.filter(c=>!db.hidden.includes(c));
+ const reminders=dailyAt(today).filter(r=>!doneOn(r,today)&&!r.canceled&&(r.priority==='High'||r.time));
+ const journalDue=db.journalTime&&new Date().toTimeString().slice(0,5)>=db.journalTime&&!rows().some(r=>r.kind==='Journal'&&r.date===today&&r.notes);
+ return quoteCard()+((reminders.length||journalDue)?card('Today’s reminders',list(reminders,today,'')+(journalDue?button('Write your evening entry','journal'):'')):'')+
+ '<div class="grid"><div class="stack">'+(visible[0]?cards[visible[0]]:'')+'</div><div class="stack">'+visible.slice(1).map(c=>cards[c]||'').join('')+'</div></div>';
+}
+const descriptions={'Team Schedule':'Practices, games, travel and team lifts','Personal Workouts':'Plan drills, log reps and reuse sessions','Basketball Notes':'Save drills and turn them into workouts','Weight Room':'Track lifts and training history','Shooting Tracker':'Log makes and attempts','Game Stats':'Track your season and personal bests','Basketball Goals':'Build toward your season and transfer goals',College:'Assignments, quizzes and exams','College Schedule':'Class times and due dates','My Courses':'Grades and course details','Study Planner':'Schedule study blocks',Music:'Unreleased songs and stream totals','Business & Work':'Projects, tasks and shifts',Finances:'Balances, income and expenses','Private Journal':'Reflect and revisit past entries'};
+const prompts=['What was the best part of your day?','What are you proud of yourself for today?','What could you have done better?','What are you grateful for?','What’s on your mind?','What do you want to accomplish tomorrow?'];
+const promptFor=d=>prompts[Math.abs(Math.round((dateAt(d)-dateAt(epoch))/86400000))%prompts.length];
+function filtered(){
+ const kinds=groups[page]?.[section]||[];
+ return rows().filter(r=>kinds.includes(r.kind)&&(r.kind!=='Note'||r.category===(section==='Basketball Notes'?'Basketball':section.split(' ')[0]))&&(section!=='Basketball Goals'||r.category==='Basketball')&&[r.title,r.notes,r.date,details(r)].join(' ').toLowerCase().includes(query.toLowerCase())).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+}
+const metric=(label,value)=>'<div class="row"><span>'+esc(label)+'</span><strong>'+esc(value)+'</strong></div>';
+function chart(data,label){
+ if(!data.length)return '<p class="empty">Log an entry to start seeing trends.</p>';
+ const max=Math.max(...data.map(x=>Math.abs(x.value)),1);
+ return data.map(x=>'<div class="row"><div style="width:100%"><small>'+esc(x.label)+'</small><progress max="'+max+'" value="'+Math.abs(x.value)+'" aria-label="'+esc(label)+'"></progress></div><strong>'+esc(x.value)+'</strong></div>').join('');
+}
+function focusTimer(){
+ const left=Math.max(0,Math.ceil((focusUntil-Date.now())/1000));
+ return Math.floor(left/60)+':'+String(left%60).padStart(2,'0');
+}
+function metrics(items){
+ if(section==='Study Planner')return card('Focus timer','<div class="row"><strong id="focusClock" role="timer">'+focusTimer()+'</strong><div class="actions">'+button('Start 25 min','focus')+button('Reset','resetFocus')+'</div></div>');
+ if(section==='Game Stats'&&items.length){
+  const sums=(k)=>items.reduce((s,r)=>s+Number(r[k]||0),0);
+  const stats=['minutes','points','rebounds','assists','steals','blocks','turnovers'];
+  return card('Season stats',stats.map(k=>metric(k[0].toUpperCase()+k.slice(1), (sums(k)/items.length).toFixed(1)+' avg · '+sums(k)+' total · '+Math.max(...items.map(r=>Number(r[k]||0)))+' best')).join('')+[['FG','fg'],['3PT','three'],['FT','ft']].map(([label,k])=>metric(label,pct(sums(k+'M'),sums(k+'A'))===null?'—':pct(sums(k+'M'),sums(k+'A'))+'%')).join('')+chart(items.slice(0,10).reverse().map(r=>({label:r.title,value:Number(r.points||0)})),'Points'));
+ }
+ if(section==='Shooting Tracker'&&items.length){
+  const shots=[...new Set(items.map(r=>r.shot))];
+  return card('Shooting totals',shots.map(s=>{const withShot=items.filter(r=>r.shot===s),m=withShot.reduce((v,r)=>v+Number(r.makes),0),a=withShot.reduce((v,r)=>v+Number(r.attempts),0);return metric(s,m+' / '+a+' · '+(pct(m,a)??'—')+'%')}).join('')+chart(items.slice(0,10).reverse().map(r=>({label:r.date+' · '+r.shot,value:pct(r.makes,r.attempts)??0})),'Shooting percentage'));
+ }
+ if(['Nutrition','Hydration','Body Weight','Sleep'].includes(section)){
+  const range=items.filter(r=>r.date>=shift(today,1-period)&&r.date<=today);
+  const fields=section==='Nutrition'?['calories','protein','carbs','fats']:section==='Sleep'?['hours']:['amount'];
+  const measure=(r,k)=>{if(k!=='hours')return Number(r[k]||0);const m=t=>Number(t.slice(0,2))*60+Number(t.slice(3));return ((m(r.wake)-m(r.bedtime)+1440)%1440)/60};
+  const byDay=[...new Set(range.map(r=>r.date))].sort().map(d=>({date:d,values:fields.map(k=>range.filter(r=>r.date===d).reduce((v,r)=>v+measure(r,k),0))}));
+  const targets=db.targets||{};
+  return card('Trends','<div class="actions">'+button('7 days','period',7)+button('30 days','period',30)+button('Set targets','targets')+'</div>'+fields.map((k,i)=>metric(k==='amount'?section==='Hydration'?'Water (oz)':'Weight (lb)':k,(byDay.length?(byDay.reduce((s,r)=>s+r.values[i],0)/byDay.length).toFixed(1)+' avg':'—')+(targets[section]?.[k]?' · '+targets[section][k]+' target':''))).join('')+chart(byDay.slice(-14).map(r=>({label:r.date,value:Number(r.values[0].toFixed(1))})),fields[0]));
+ }
+ if(section==='Finances'){
+  const month=today.slice(0,7), tx=rows().filter(r=>r.kind==='Transaction'&&r.date?.startsWith(month));
+  const sum=direction=>tx.filter(r=>r.direction===direction).reduce((s,r)=>s+Number(r.amount),0).toFixed(2);
+  return card('Account balance',metric('Current balance','$'+balance(rows(),db.anchor).toFixed(2))+metric('Income this month','$'+sum('Income'))+metric('Spending this month','$'+sum('Expense'))+button('Reconcile balance','reconcile'));
+ }
+ return '';
+}
+function progress(){
+ const cols=[7,30].map(n=>{
+ const days=Array.from({length:n},(_,i)=>shift(today,i-n+1));
+ const scored=days.map(scoreAt).filter(x=>x!==null);
+ const avg=scored.length?Math.round(scored.reduce((a,b)=>a+b,0)/scored.length):null;
+ const items=days.flatMap(d=>dailyAt(d).filter(r=>checkable.has(r.kind)&&!r.canceled).map(r=>({r,d})));
+ const categories=[...new Set(items.map(({r})=>r.category))];
+ return card(n===7?'Last 7 days':'Last 30 days',metric('Average daily score',db.showScore&&avg!==null?avg+' / 100':'—')+
+ (db.showScore&&avg!==null?'<progress max="100" value="'+avg+'" aria-label="Average daily score"></progress>':'')+
+ categories.map(c=>{const a=items.filter(({r})=>r.category===c);return metric(c,a.filter(({r,d})=>doneOn(r,d)).length+' / '+a.length+' complete')}).join('')+
+ metric('Health entries',rows().filter(r=>['Nutrition','Water','Sleep','Weight','Recovery'].includes(r.kind)&&days.includes(r.date)).length)+
+ metric('Days with scored items',scored.length)+(scored.length?'<p class="muted">Your score uses days that had eligible activities.</p>':'<p class="empty">Completed activities will appear in your summary.</p>'));
+ });
+ return '<div class="grid">'+cols.join('')+'</div>';
+}
+function setHabitPaused(habit,paused){
+ if(Boolean(habit.disabled)===paused)return;
+ if(paused)habit.pausedSince=today;
+ else if(habit.pausedSince){
+  if(habit.pausedSince<today)habit.pauses=[...(habit.pauses||[]),[habit.pausedSince,today]];
+  delete habit.pausedSince;
+ }
+ habit.disabled=paused;
+}
+function habitPage(items,controls){
+ const due=items.filter(r=>isHabitAt(r,selected));
+ const managed=items.map(r=>'<div class="row"><div><strong>'+esc(r.title)+'</strong><br><small>'+ (r.disabled?'Paused':'Enabled')+' · '+(r.home?'On Home':'Hidden from Home')+'</small></div><div class="actions">'+button(r.disabled?'Enable':'Pause','habitToggle',r.id)+button('Edit','edit',r.id)+'</div></div>').join('');
+ const suggestions=Wellness.habits.filter(h=>!get(h.id)&&!db.dismissedHabits.includes(h.id));
+ return controls+'<div class="grid">'+card('Habit check-in','<div class="sections"><input id="habitDate" type="date" value="'+selected+'" aria-label="Habit date"></div>'+list(due,selected,'Enable a suggestion or add your own habit to start.'))+
+ '<div class="stack">'+card('Manage habits',managed||'<p class="empty">Your enabled and paused habits will appear here.</p>')+(suggestions.length?card('Suggested habits','<p class="muted">Choose the habits you want to track.</p>'+suggestions.map(h=>'<div class="row"><strong>'+esc(h.title)+'</strong><div class="actions">'+button('Enable','habitSuggest',h.id)+button('Customize','habitCustomize',h.id)+button('Delete','dismissHabit',h.id)+'</div></div>').join('')):'')+'</div></div>';
+}
+const recoveryTabs=['Check-in','Routines','Schedule','History'];
+let recoveryTab='Check-in';
+function recoveryPage(items){
+ const check=items.find(r=>r.kind==='Recovery'&&r.date===today);
+ const controls='<div class="sections recovery-tabs">'+recoveryTabs.map(x=>'<button class="chip" aria-pressed="'+(x===recoveryTab)+'" data-act="recoveryTab" data-value="'+x+'">'+x+'</button>').join('')+'</div>';
+ let content;
+ if(recoveryTab==='Check-in')content=card('Today’s recovery check-in','<p class="muted">Log how you feel before practice or after your session.</p><div class="sections">'+button(check?'Edit today’s check-in':'Log today’s check-in','recoveryCheck',today,'primary')+'</div>'+list(check?[check]:[],today,'No check-in yet today.'));
+ if(recoveryTab==='Routines')content='<div class="stack">'+card('My routines',button('+ Create routine','add','Recovery template','primary')+list(items.filter(r=>r.kind==='Recovery template'),undefined,'Save a suggested routine or build one from scratch.'))+
+ card('Suggested routines','<div class="overview routine-overview">'+Wellness.routines.map(([title,steps],i)=>button('<strong>'+esc(title)+'</strong><small>'+steps.length+' steps</small>','routineSuggestion',i)).join('')+'</div>')+'</div>';
+ if(recoveryTab==='Schedule')content=card('Scheduled recovery','<div class="sections">'+button('+ Schedule routine','add','Recovery routine','primary')+button('Browse routines','recoveryTab','Routines')+'</div>'+list(items.filter(r=>r.kind==='Recovery routine'&&r.date>=today&&!doneOn(r,r.date)).sort((a,b)=>a.date.localeCompare(b.date)),undefined,'Scheduled routines appear here and on your main calendar.'));
+ if(recoveryTab==='History')content=card('Recovery history',list(items.filter(r=>r.kind==='Recovery'||(r.kind==='Recovery routine'&&(r.date<today||doneOn(r,r.date)))),undefined,'Your check-ins and past routines will appear here.'));
+ return controls+content;
+}
+function bodyMap(selectedAreas=[]){
+ return '<fieldset class="wide body-picker"><legend>Sore areas</legend><p class="muted">Tap one or more markers, or choose from the labeled list.</p><div class="body-map" aria-label="Body map"><svg viewBox="0 0 180 300" aria-hidden="true"><circle cx="90" cy="23" r="16"/><path d="M75 44h30l25 15 18 70-15 5-20-54-3 51 10 43 12 113-20 1-22-109-22 109-20-1 12-113 10-43-3-51-20 54-15-5 18-70z"/></svg>'+
+ Wellness.regions.map(([name,x,y],i)=>'<button type="button" aria-label="'+name+'" aria-pressed="'+selectedAreas.includes(name)+'" data-act="bodySpot" data-value="'+i+'" style="--x:'+x+'%;--y:'+y+'%">'+(i+1)+'</button>').join('')+'</div><div class="area-options">'+Wellness.regions.map(([name],i)=>'<label><input type="checkbox" name="area'+i+'" '+(selectedAreas.includes(name)?'checked':'')+'><span>'+ (i+1)+'. '+name+'</span></label>').join('')+'</div></fieldset>';
+}
+const recoverySafety='<p class="recovery-safety">Use gentle movement for ordinary training soreness. Stop any movement that causes pain. For sharp or worsening pain, swelling, instability, or a suspected injury, check in with your athletic trainer before doing a routine. <a href="https://www.niams.nih.gov/health-topics/sports-injuries/diagnosis-treatment-and-steps-to-take" target="_blank" rel="noopener">NIH sports injury guidance</a></p>';
+function recoveryRun(r,d){
+ const steps=drills(r.drillText||'');
+ const previous=r.recoveryChecks?.[d]||[];
+ const remaining=[...previous];
+ const completed=steps.map(line=>{const i=remaining.indexOf(line);if(i<0)return false;remaining.splice(i,1);return true});
+ open(r.title,recoverySafety+'<div class="recovery-steps">'+steps.map((line,i)=>'<label class="recovery-step"><input type="checkbox" name="step'+i+'" '+(completed[i]?'checked':'')+'><span>'+esc(line)+'</span></label>').join('')+'</div>'+
+ (steps.length?'':'<p>Add at least one step to this routine before logging it.</p>'),
+ values=>{
+  if(!steps.length)return false;
+  const checked=steps.filter((_,i)=>values['step'+i]);
+  r.recoveryChecks={...r.recoveryChecks,[d]:checked};
+  r.done={...r.done,[d]:checked.length===steps.length};save();toast(r.done[d]?'Routine complete ✓':'Routine progress saved');
+ });
+}
+
+function subpage(){
+ const group=groups[page];
+ const chips=Object.keys(group).map(k=>'<button class="chip" aria-pressed="'+(section===k)+'" data-act="section" data-value="'+esc(k)+'">'+esc(k)+'</button>').join('');
+ const top='<div class="sections">'+chips+'</div>';
+ if(!section)return top+'<div class="overview">'+Object.keys(group).map(k=>button('<strong>'+esc(k)+'</strong>'+(descriptions[k]?'<small>'+esc(descriptions[k])+'</small>':''),'section',k)).join('')+'</div>'+(page==='Progress'?progress():'');
+ if(section==='Overview')return top+progress();
+ if(section==='Quotes')return top+card('Quote collection',button('+ Add quote','quote')+'<form id="search"><div class="row"><input name="query" value="'+esc(query)+'" aria-label="Search quotes" placeholder="Search quotes"><button>Search</button></div></form>'+collection().filter(q=>q.text.toLowerCase().includes(query.toLowerCase())).sort((a,b)=>Number(db.favorites.includes(b.id))-Number(db.favorites.includes(a.id))).map(q=>'<div class="row"><span>'+esc(q.text)+'</span><div class="actions">'+button(db.favorites.includes(q.id)?'♥':'♡','favorite',q.id)+button('Edit','quote',q.id)+'</div></div>').join(''));
+ const items=filtered(), kinds=group[section];
+ const controls='<div class="toolbar"><div class="actions">'+kinds.map(k=>button('+ '+k,'add',k,'primary')).join('')+'</div><form id="search"><div class="actions"><input name="query" value="'+esc(query)+'" aria-label="Search entries" placeholder="Search"><button>Search</button></div></form></div>';
+ if(section==='Team Schedule'||section==='College Schedule')return top+card(section,'<div class="sections">'+button('Month','view','Month')+button('Week','view','Week')+'</div>'+calendar(r=>kinds.includes(r.kind),view==='Week'?'Week':'Month',kinds[0]));
+ if(section==='Music'){
+  const released=items.filter(r=>r.status==='Released').sort((a,b)=>Number(b.streams||0)-Number(a.streams||0));
+  return top+controls+'<div class="grid">'+card('Finished and unreleased',list(items.filter(r=>r.status==='Unreleased')))+card('Released',metric('Combined streams',released.reduce((n,r)=>n+Number(r.streams||0),0).toLocaleString())+list(released))+'</div><div class="sections">'+button('Music Notes','section','Music Notes')+'</div>';
+ }
+ if(section==='College'){
+  const buckets={'Overdue':[],'Today':[],'Tomorrow':[],'Next 7 days':[],'Upcoming':[],'Completed':[]};
+  for(const r of [...items].reverse()){const label=doneOn(r,r.date)?'Completed':r.date<today?'Overdue':r.date===today?'Today':r.date===shift(today,1)?'Tomorrow':r.date<=shift(today,7)?'Next 7 days':'Upcoming';buckets[label].push(r)}
+  return top+'<div class="sections">'+button('College Schedule','section','College Schedule')+button('My Courses','section','My Courses')+button('Study Planner','section','Study Planner')+button('College Notes','section','College Notes')+'</div>'+controls+'<div class="grid">'+Object.entries(buckets).map(([label,entries])=>card(label,list(entries))).join('')+'</div>';
+ }
+ if(section==='My Courses'){
+  let gpa=0,credits=0;
+  const cards=items.map(r=>{const graded=rows().filter(x=>x.course===r.id&&x.possible>0&&x.grade!==''&&x.grade!=null),earned=graded.reduce((n,x)=>n+Number(x.grade),0),possible=graded.reduce((n,x)=>n+Number(x.possible),0);if(r.credits&&r.scale!==''&&r.scale!=null){credits+=Number(r.credits);gpa+=Number(r.credits)*Number(r.scale)}return card(esc(r.title),metric('Points-based grade estimate',possible?pct(earned,possible)+'%':'—')+list([r])+list(graded,undefined,'No graded assignments yet.'))});
+  return top+controls+'<div class="stack" style="margin-top:14px">'+card('Courses',metric('Credit-weighted GPA estimate',credits?(gpa/credits).toFixed(2):'—'))+cards.join('')+'</div>';
+ }
+ if(section==='Habits')return top+habitPage(items,controls);
+ if(section==='Recovery')return top+recoveryPage(items);
+ return top+controls+'<div class="stack" style="margin-top:14px">'+metrics(items)+(section==='Private Journal'?card('Today’s reflection','<p>'+esc(promptFor(today))+'</p><div class="sections">'+button('Write today','journal')+'</div>'):'')+card(esc(section),list(items))+'</div>';
+}
+function applyTheme(){
+ const palette={light:'#f5f7f4',dark:'#202322',ocean:'#8cacc7'};
+ const theme=Object.hasOwn(palette,db.theme)?db.theme:'light';
+ document.documentElement.dataset.theme=theme;
+ document.querySelector('meta[name=theme-color]').content=palette[theme];
+}
+function render(){
+ applyTheme();
+ nav.innerHTML=tabs.map(([name,short,icon])=>'<button '+(page===name?'aria-current="page"':'')+' aria-label="'+esc(name)+'" data-act="page" data-value="'+esc(name)+'"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="'+icon+'"/></svg><span class="nav-long">'+esc(name)+'</span><span class="nav-short" aria-hidden="true">'+esc(short)+'</span></button>').join('');
+ main.innerHTML='<header><div><p class="hero-label">'+esc(format(today,{weekday:'long',month:'long',day:'numeric'}))+'</p><h1>'+esc(page==='Home'?'Your day':page)+'</h1></div>'+button('+ Quick Add','add','','primary header-add')+'</header>'+
+ (page==='Home'?home():page==='Calendar'?'<div class="sections">'+['Day','Week','Month','Year'].map(k=>'<button class="chip" aria-pressed="'+(k===view)+'" data-act="view" data-value="'+k+'">'+k+'</button>').join('')+'<select id="calendarFilter" aria-label="Calendar category" style="width:auto">'+['All',...Object.keys(colors)].map(c=>'<option '+(category===c?'selected':'')+'>'+c+'</option>').join('')+'</select></div>'+card('Schedule',calendar(r=>category==='All'||r.category===category)):subpage());
+}
+function label(name,input){return '<label class="'+(['notes','drillText','milestones','title'].includes(name)?'wide':'')+'">'+esc(names[name]||name[0].toUpperCase()+name.slice(1))+input+'</label>'}
+function field(k,v,opts=null,extra=''){
+ if(opts)return label(k,'<select name="'+k+'" '+extra+'>'+opts.map(opt=>{const [value,title]=Array.isArray(opt)?opt:[opt,opt||'None'];return '<option value="'+esc(value)+'" '+(String(v??'')===String(value)?'selected':'')+'>'+esc(title)+'</option>'}).join('')+'</select>');
+ if(['eligible','home','canceled','disabled'].includes(k))return label(k,'<input type="checkbox" name="'+k+'" '+(v?'checked':'')+'>');
+ if(['notes','drillText','milestones'].includes(k))return label(k,'<textarea name="'+k+'" '+extra+'>'+esc(v)+'</textarea>');
+ const type=['date','until'].includes(k)?'date':['time','end','bedtime','wake','journalTime'].includes(k)?'time':num.has(k)?'number':'text';
+ return label(k,'<input type="'+type+'" name="'+k+'" value="'+esc(v)+'" '+(type==='number'?'step="any" ':'')+extra+'>');
+}
+function open(title,body,onSubmit,footer='',autosave=null,submitLabel='Save'){
+ dialog.innerHTML='<form><div class="toolbar"><h2>'+esc(title)+'</h2>'+button('Close','close')+'</div>'+body+'<div class="toolbar">'+footer+'<button class="primary">'+submitLabel+'</button></div></form>';
+ if(!dialog.open)dialog.showModal();
+ const form=dialog.querySelector('form');
+ if(autosave)form.addEventListener('input',()=>autosave(Object.fromEntries(new FormData(form))));
+ form.onsubmit=e=>{e.preventDefault();if(onSubmit(Object.fromEntries(new FormData(form)))===false)return;dialog.close();render()};
+}
+function entry(kind,existing=null,prefill={}){
+ if(!def[kind])return;
+ const [defaultCategory,fieldString]=def[kind], fields=fieldString.split(' ');
+ const c=section==='Basketball Notes'||section==='Basketball Goals'?'Basketball':section.endsWith(' Notes')?section.split(' ')[0]:defaultCategory;
+ const r={date:selected,category:c,priority:'Normal',eligible:['Task','Assignment','Workout','Lift','Habit'].includes(kind),home:true,status:kind==='Song'?'Unreleased':'Active',mode:'Solo',...existing,...prefill};
+ const titleField=autoTitle.has(kind)?'':field('title',r.title,null,'required');
+ const fixedCategory=!['Task','Event','Goal','Note'].includes(kind);
+ const requiredDate=fields.includes('date')&&!['Song','Goal','Project task'].includes(kind);
+ let entryId=existing?.id||prefill.id||uid();
+ function record(values,quiet=false){
+  for(const k of ['eligible','home','canceled','disabled'])if(fields.includes(k))values[k]=values[k]==='on';
+  if(kind==='Recovery'){
+   values.areas=Wellness.regions.filter((_,i)=>values['area'+i]).map(([name])=>name);
+   Wellness.regions.forEach((_,i)=>delete values['area'+i]);
+  }
+  if(!quiet){
+   if(kind.startsWith('Recovery ')&&!drills(values.drillText||'').length){toast('Add at least one routine step.');return false}
+   if(kind==='Recovery'&&[values.soreness,values.energy,values.fatigue].some(v=>!Number.isInteger(Number(v))||Number(v)<1||Number(v)>10)){toast('Choose a whole-number rating from 1 to 10.');return false}
+   if(values.time&&values.end&&values.end<=values.time){toast('End time must be after start time.');return false}
+   if(values.repeat&&kind!=='Habit'&&(!values.until||values.until<values.date)){toast('Choose an end date for the recurring series.');return false}
+   if(values.repeat&&kind!=='Habit'&&values.until>shift(values.date,3660)){toast('Choose an end date within 10 years.');return false}
+   if(values.until&&values.until<values.date){toast('End date must be on or after the start date.');return false}
+   for(const [m,a] of [['makes','attempts'],['fgM','fgA'],['threeM','threeA'],['ftM','ftA']])if(Number(values[m])>Number(values[a]||0)){toast('Makes cannot exceed attempts.');return false}
+  }
+  let prior=rows().find(x=>x.id===entryId);
+  if((!prior||kind==='Recovery')&&['Nutrition','Weight','Sleep','Journal','Recovery'].includes(kind)){const duplicate=rows().find(x=>x.kind===kind&&x.date===values.date&&x.id!==entryId);if(kind==='Recovery'&&prior&&duplicate){toast('This date already has a recovery check-in. Edit that entry separately.');return false}prior=duplicate||prior;if(duplicate&&!quiet&&!confirm('Replace the existing entry for this date?'))return false;if(prior)entryId=prior.id}
+  const a={...prior,...values,id:entryId,kind,category:values.category||r.category,title:values.title||(kind==='Shooting'?values.shot:kind)};
+  if(kind==='Recovery routine'&&prior?.drillText!==a.drillText&&a.recoveryChecks){
+   const steps=drills(a.drillText);
+   a.done=Object.fromEntries(Object.entries(a.recoveryChecks).map(([d,checked])=>[d,steps.every((step,i)=>checked.filter(x=>x===step).length>=steps.slice(0,i+1).filter(x=>x===step).length)]));
+  }
+  if(kind==='Habit'){const paused=a.disabled;a.disabled=!!prior?.disabled;setHabitPaused(a,paused)}
+  if(kind==='Journal')a.done={[a.date]:!!a.notes?.trim()};
+  if(kind==='Song'&&prior?.status==='Released'&&a.status==='Unreleased'&&a.date<=today)a.date='';
+  if(!quiet&&blockers.has(kind)&&a.date&&a.time&&a.end&&!a.canceled){
+   let collision;
+   const last=a.repeat&&a.until?a.until:a.date;
+   for(let d=a.date;d<=last&&!collision;d=shift(d,1)){
+    if(occurs(a,d))collision=calendarAt(d,b=>blockers.has(b.kind)&&b.id!==a.id).find(b=>overlaps(a,b));
+   }
+   if(collision&&!confirm('Overlaps with '+collision.title+'. Save anyway?'))return false;
+  }
+  if(!quiet&&kind==='Shooting'&&!prior&&rows().some(x=>x.kind===kind&&x.date===a.date&&x.shot===a.shot&&Number(x.makes)===Number(a.makes)&&Number(x.attempts)===Number(a.attempts))&&!confirm('An identical shooting log exists. Save another?'))return false;
+  if(prior)db.rows=db.rows.map(x=>x.id===entryId?a:x);else db.rows.push(a);
+  reconcile(rows(),today);save();if(!quiet)toast('Saved');return true;
+ }
+ const body=(kind.startsWith('Recovery ')?recoverySafety:'')+(kind==='Journal'?'<p class="muted">'+esc(promptFor(r.date||today))+'</p>':'')+'<div class="fields">'+titleField+
+ (fixedCategory?'':field('category',r.category,kind==='Note'?['General','Basketball','Music','Business','College']:option.category))+
+ fields.map(k=>{
+   if(k==='areas')return bodyMap(r.areas);
+   if(['soreness','energy','fatigue'].includes(k))return field(k,r[k],['',...Array.from({length:10},(_,i)=>i+1)],'required');
+   if(k==='repeat'&&kind==='Habit')return field(k,r[k]||'Daily',['Daily','Weekly','Monthly','Yearly']);
+   const opts=k==='course'||k==='project'?[['','None'],...rows().filter(x=>x.kind===(k==='course'?'Course':'Project')).map(x=>[x.id,x.title])]:k==='status'?(kind==='Song'?['Unreleased','Released']:['Active','Completed']):option[k];
+   return (kind.startsWith('Recovery ')&&k==='drillText'?field(k,r[k],null,'placeholder="Exercise — duration — instructions" aria-label="Routine steps" required'):field(k,r[k],opts,(k==='date'&&kind==='Journal'&&existing?'readonly ':'')+(k==='date'&&requiredDate||['amount','shot','makes','attempts','bedtime','wake'].includes(k)?'required ':'')+(num.has(k)&&k!=='value'?'min="0" ':'')));
+ }).join('')+'</div>';
+ open((existing?'Edit ':'Add ')+kind.toLowerCase(),body,record,existing?button('Delete','delete',existing.id):'',['Journal','Note'].includes(kind)?values=>{if(values.notes?.trim()&&(kind==='Journal'||values.title?.trim()))record(values,true)}:null);
+}
+function settings(){
+ open('Settings','<div class="fields">'+field('theme',db.theme,[['light','Light Mode'],['dark','Dark Mode'],['ocean','Blue Mode']])+field('journalTime',db.journalTime,null,'placeholder="HH:MM"')+
+ '<label>Show score<input type="checkbox" name="showScore" '+(db.showScore?'checked':'')+'></label><label>Weight scores by priority<input type="checkbox" name="weighted" '+(db.weighted?'checked':'')+'></label></div>'+
+ '<h3>Home layout</h3>'+db.dashboard.map((c,i)=>'<div class="row"><label>'+c+'<input type="checkbox" name="show'+i+'" '+(!db.hidden.includes(c)?'checked':'')+'></label><div class="actions">'+(i?button('Pin first','order',i):'')+(i<db.dashboard.length-1?button('Move down','down',i):'')+'</div></div>').join('')+
+ '<div class="row">'+button('Export backup','export')+'<label>Restore backup<input type="file" id="importFile" accept="application/json,.json"></label></div>',
+ values=>{db.theme=values.theme;db.journalTime=values.journalTime;db.showScore=!!values.showScore;db.weighted=!!values.weighted;db.hidden=db.dashboard.filter((_,i)=>!values['show'+i]);save()});
+}
+function workout(r,d){
+ const lines=drills(r.drillText||''), data=r.sessions?.[d]||[];
+ open(r.title,(lines.length?lines.map((name,i)=>'<div class="card" style="margin-bottom:8px"><h3>'+esc(name)+'</h3><div class="fields"><label>Complete<input type="checkbox" name="done'+i+'" '+(data[i]?.done?'checked':'')+'></label>'+['makes','attempts','reps','seconds','streak','weight','rest'].map(k=>field(k+i,data[i]?.[k],null,'inputmode="decimal"').replace(k[0].toUpperCase()+k.slice(1)+i,k[0].toUpperCase()+k.slice(1))).join('')+'</div><small>'+((data[i]?.attempts)?pct(Number(data[i].makes||0),Number(data[i].attempts))+'% made':'')+'</small></div>').join(''):'<p class="empty">Add drills or sets from Edit to log details.</p>')+
+ '<label>Complete entire session<input type="checkbox" name="whole" '+(r.done?.[d]?'checked':'')+'></label>',
+ values=>{
+ const session=lines.map((_,i)=>Object.fromEntries(['done','makes','attempts','reps','seconds','streak','weight','rest'].map(k=>[k,k==='done'?!!values[k+i]:values[k+i]])));
+ if(session.some(log=>['makes','attempts','reps','seconds','streak','weight','rest'].some(k=>log[k]!==''&&(!Number.isFinite(Number(log[k]))||Number(log[k])<0))||Number(log.makes||0)>Number(log.attempts||0))){toast('Enter valid nonnegative numbers and makes no greater than attempts.');return false}
+ r.sessions={...r.sessions,[d]:session};r.done={...r.done,[d]:!!values.whole||(session.length>0&&session.every(x=>x.done))};save();toast('Session saved');
+ },button('Save as template','makeTemplate',r.id));
+}
+function get(id){return rows().find(r=>r.id===id)}
+document.addEventListener('click',e=>{
+ const el=e.target.closest('[data-act]');if(!el)return;
+ const {act,value=''}=el.dataset;const [id,d]=value.split('|');const r=get(id);
+ if(act==='page'){page=value;section='';query='';view='Month';window.scrollTo(0,0)}
+ else if(act==='section'){section=value;query='';view='Month';window.scrollTo(0,0)}
+ else if(act==='view')view=value;
+ else if(act==='focus'||act==='resetFocus'){
+  clearInterval(focusInterval);focusUntil=act==='focus'?Date.now()+1500000:0;
+  if(focusUntil)focusInterval=setInterval(()=>{
+   const clock=document.querySelector('#focusClock');if(clock)clock.textContent=focusTimer();
+   if(Date.now()>=focusUntil){focusUntil=0;clearInterval(focusInterval);toast('Focus session complete')}
+  },1000);
+ }
+ else if(act==='period')period=Number(value);
+ else if(act==='date'||act==='month'){selected=cursor=value;if(act==='month')view='Month'}
+ else if(act==='move'){
+  const n=Number(value), mode=page==='Home'?'Month':view;
+  if(mode==='Day'||mode==='Week')cursor=selected=shift(cursor,n*(mode==='Week'?7:1));
+  else {const dt=dateAt(cursor);cursor=selected=day(new Date(dt.getFullYear()+(mode==='Year'?n:0),dt.getMonth()+(mode==='Month'?n:0),1))}
+ }
+ else if(act==='settings'){settings();return}
+ else if(act==='recoveryTab')recoveryTab=value;
+ else if(act==='recoveryCheck'){entry('Recovery',rows().find(x=>x.kind==='Recovery'&&x.date===value),{date:value});return}
+ else if(act==='recoveryRun'&&r){recoveryRun(r,d);return}
+ else if(act==='recoverySchedule'&&r){entry('Recovery routine',null,{date:today,title:r.title,drillText:r.drillText,notes:r.notes});return}
+ else if(act==='routineSuggestion'){
+  const [title,steps]=Wellness.routines[Number(value)];
+  open(title,recoverySafety+'<ol class="suggested-steps">'+steps.map(step=>'<li>'+esc(step)+'</li>').join('')+'</ol>',()=>{entry('Recovery template',null,{title,drillText:steps.join('\n')});return false},button('Schedule this routine','scheduleSuggestion',value),null,'Customize & save');return;
+ }
+ else if(act==='scheduleSuggestion'){
+  const [title,steps]=Wellness.routines[Number(value)];
+  entry('Recovery routine',null,{date:today,title,drillText:steps.join('\n')});return;
+ }
+ else if(act==='bodySpot'){
+  const checkbox=dialog.querySelector('[name="area'+value+'"]');
+  checkbox.checked=!checkbox.checked;el.setAttribute('aria-pressed',checkbox.checked);return;
+ }
+ else if(act==='habitSuggest'){
+  const habit=Wellness.habits.find(x=>x.id===id);
+  if(habit){db.rows.push({...habit,kind:'Habit',category:'Health',date:today,repeat:'Daily',home:true,eligible:false});save();toast('Habit enabled')}
+ }
+ else if(act==='habitCustomize'){
+  const habit=Wellness.habits.find(x=>x.id===id);
+  if(habit)entry('Habit',null,{...habit,date:today,repeat:'Daily',disabled:true,eligible:false});
+  return;
+ }
+ else if(act==='habitToggle'&&r){setHabitPaused(r,!r.disabled);save()}
+ else if(act==='dismissHabit'){db.dismissedHabits.push(id);save()}
+ else if(act==='quickNote'){
+  open('Quick Note','<div class="fields">'+field('category',db.quickDraft.category,['General','Basketball','Music','Business','College'])+field('notes',db.quickDraft.notes,null,'required')+'</div>',
+   values=>{if(!values.notes.trim()){toast('Write a note first.');return false}addQuickNote(values)},'',saveQuickDraft);
+  dialog.querySelector('textarea').focus();return;
+ }
+ else if(act==='close'){dialog.close();render();return}
+ else if(act==='add'){
+  if(value)entry(value);else{
+   dialog.innerHTML='<div class="toolbar"><h2>Quick Add</h2>'+button('Close','close')+'</div><div class="sections">'+Object.keys(def).map(k=>button(esc(k),'add',k)).join('')+'</div>';if(!dialog.open)dialog.showModal();
+  }return;
+ }
+ else if(act==='edit'&&r){entry(r.kind,r);return}
+ else if(act==='delete'&&r){if(!confirm('Delete this entry and any occurrences?'))return;db.rows=rows().filter(x=>x.id!==id);if(Wellness.habits.some(h=>h.id===id))db.dismissedHabits.push(id);save();dialog.close();toast('Deleted')}
+ else if(act==='toggle'&&r){
+  if(r.kind==='Journal'){entry('Journal',r);return}
+  if(r.kind==='Habit'&&Number(r.target)>0){
+   open(r.title,'<div class="fields">'+field('amount',r.logs?.[d]??'',null,'required min="0"')+'</div>',v=>{r.logs={...r.logs,[d]:Number(v.amount)};r.done={...r.done,[d]:Number(v.amount)>=Number(r.target)};save()});return;
+  }
+  r.done={...r.done,[d]:!r.done?.[d]};save();if(r.done[d])toast('Complete ✓');
+ }
+ else if(act==='convert'&&r){entry('Workout',null,{title:r.title,drillText:drills(r.notes||'').filter((line,i,all)=>i!==0||all.length===1||line!==r.title).join('\n')});return}
+ else if(act==='template'&&r){entry(r.kind==='Lift template'?'Lift':'Workout',null,{title:r.title,mode:r.mode,drillText:r.drillText,notes:r.notes});return}
+ else if(act==='run'&&r){workout(r,d);return}
+ else if(act==='makeTemplate'&&r){entry(r.kind==='Lift'?'Lift template':'Workout template',null,{title:r.title,mode:r.mode,drillText:r.drillText,notes:r.notes});return}
+ else if(act==='release'&&r){if(r.status==='Released'){r.status='Unreleased';if(r.date<=today)r.date=''}else{r.status='Released';r.date=today}save()}
+ else if(act==='journal'){entry('Journal',rows().find(x=>x.kind==='Journal'&&x.date===today),{date:today});return}
+ else if(act==='favorite'){db.favorites=db.favorites.includes(value)?db.favorites.filter(x=>x!==value):[...db.favorites,value];save()}
+ else if(act==='skip'){db.quoteOffset++;save()}
+ else if(act==='quote'){
+  const q=collection().find(x=>x.id===value);
+  open(q?'Edit quote':'Add quote','<div class="fields">'+field('notes',q?.text,null,'required maxlength="400"')+'</div>',v=>{const t=v.notes.trim();if(!t||collection().some(x=>x.id!==value&&x.text===t)){toast('Enter a distinct quote.');return false}if(q)db.quoteEdits[value]=t;else db.quoteAdded.push({id:uid(),text:t});save()},q?button('Delete','deleteQuote',value):'');return;
+ }
+ else if(act==='deleteQuote'){if(!confirm('Delete this quote?'))return;db.quoteHidden.push(value);save();dialog.close()}
+ else if(act==='reconcile'){
+  open('Reconcile account balance','<p class="muted">Enter your actual balance after the transactions currently logged. Future entries will adjust it.</p><div class="fields">'+field('amount',balance(rows(),db.anchor),null,'required')+'</div>',v=>{db.anchor={amount:Number(v.amount),ids:rows().filter(r=>r.kind==='Transaction').map(r=>r.id)};save()});return;
+ }
+ else if(act==='targets'){
+  const fields=section==='Nutrition'?['calories','protein','carbs','fats']:section==='Sleep'?['hours']:['amount'];
+  open('Set targets','<div class="fields">'+fields.map(k=>field(k,db.targets?.[section]?.[k],null,'inputmode="decimal"')).join('')+'</div>',v=>{if(Object.values(v).some(x=>x&&(!Number.isFinite(Number(x))||Number(x)<0)))return false;db.targets={...db.targets,[section]:v};save()});return;
+ }
+ else if(act==='order'||act==='down'){const i=Number(value),[item]=db.dashboard.splice(i,1);db.dashboard.splice(act==='order'?0:i+1,0,item);save();settings();return}
+ else if(act==='export'){
+  const url=URL.createObjectURL(new Blob([JSON.stringify(db,null,2)],{type:'application/json'}));
+  const a=document.createElement('a');a.href=url;a.download='LifeOS-backup-'+today+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return;
+ }
+ else return;
+ render();
+});
+function saveQuickDraft(values){
+ db.quickDraft={notes:values.notes,category:values.category};
+ save();
+}
+document.addEventListener('input',e=>{
+ const form=e.target.closest('#quickNote');
+ if(form)saveQuickDraft(Object.fromEntries(new FormData(form)));
+});
+function addQuickNote(v){
+ const notes=v.notes.trim();
+ db.rows.push({kind:'Note',id:uid(),category:v.category,title:notes.split('\n')[0].slice(0,70),notes});
+ db.quickDraft={notes:'',category:v.category};save();toast('Note saved to '+v.category);
+}
+document.addEventListener('submit',e=>{
+ if(!['quickNote','search'].includes(e.target.id))return;
+ e.preventDefault();const v=Object.fromEntries(new FormData(e.target));
+ if(e.target.id==='search')query=v.query;
+ else if(v.notes.trim())addQuickNote(v);
+ render();
+});
+document.addEventListener('change',async e=>{
+ if(e.target.name==='theme'&&dialog.contains(e.target)){db.theme=e.target.value;applyTheme();save()}
+ if(e.target.name?.match(/^area\d+$/))dialog.querySelector('[data-act=bodySpot][data-value="'+e.target.name.slice(4)+'"]').setAttribute('aria-pressed',e.target.checked);
+ if(e.target.id==='calendarFilter'){category=e.target.value;render()}
+ if(e.target.id==='habitDate'&&e.target.value){selected=e.target.value;render()}
+ if(e.target.id==='importFile'&&e.target.files[0]){
+  try{
+   const file=e.target.files[0];e.target.value='';
+   const incoming=JSON.parse(await file.text());
+   if(!incoming||!Array.isArray(incoming.rows)||incoming.rows.some(r=>!r||typeof r.id!=='string'||!Object.hasOwn(def,r.kind)||typeof r.title!=='string')||!['light','dark','ocean'].includes(incoming.theme)||!Array.isArray(incoming.anchor?.ids)||!Array.isArray(incoming.dashboard)||!Array.isArray(incoming.hidden)||!Array.isArray(incoming.quoteAdded)||!Array.isArray(incoming.quoteHidden)||!Array.isArray(incoming.favorites)||new Set(incoming.rows.map(r=>r.id)).size!==incoming.rows.length)throw Error();
+   if(!confirm('Replace local data with this backup?'))return;
+   const restored={...blank(),...incoming};
+   delete restored.cloudConflict;delete restored.cloudDirty;delete restored.cloudRevision;
+   reconcile(restored.rows,today);
+   if(!save(restored))return;
+   db=restored;dialog.close();render();toast('Backup restored');
+  }catch{toast('Could not read this LifeOS backup.')}
+ }
+});
+if(reconcile(rows(),today))save();
+render();
+setInterval(()=>{const date=day();if(date!==today){if(selected===today)selected=cursor=date;today=date;reconcile(rows(),today);save();if(!dialog.open&&!document.querySelector('#quickNote textarea')?.value)render()}},30000);
+if('serviceWorker' in navigator && /^https?:$/.test(location.protocol))navigator.serviceWorker.register('./sw.js').catch(()=>{});
