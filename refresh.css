@@ -46,3 +46,29 @@ aside{background:var(--nav)}.mark{background:var(--icon-bg);color:var(--icon-ink
 .calendar-day-actions{flex-wrap:wrap}
 .calendar-day-actions .actions{justify-content:flex-start;max-width:100%}
 .calendar-day-actions button,dialog .toolbar button{min-height:44px}
+
+/* Calendar editor */
+.calendar-name{grid-column:1/-1;min-width:0}
+.calendar-name label,.event-schedule label{font-size:1rem}
+.calendar-name input,.event-schedule input[type=date],.event-schedule [data-schedule-time]{
+ border-radius:999px;padding-inline:14px;min-height:48px;font-size:16px;
+}
+.event-schedule{border:0;padding:0;margin:8px 0;gap:16px}
+.event-schedule [data-weekdays]>strong{font-weight:600}
+.event-schedule .weekday-buttons{grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.event-schedule .weekday-buttons button{min-height:46px;background:var(--bg);border-color:transparent;font-weight:600}
+.event-schedule .weekday-buttons button[aria-pressed=true]{background:#216e4d;color:white;border-color:#216e4d}
+.event-schedule [data-timed]{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.event-time{border:0;padding:0}
+.event-time .time-setting{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.event-time .time-setting select{width:auto;min-width:118px}
+.schedule-radio{min-width:0;border:0;margin:0;padding:0}
+.schedule-radio legend{padding:0;margin-bottom:5px;font-weight:600}
+.schedule-radio label{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
+.schedule-radio input[type=radio]{flex:none;width:21px;height:21px;min-height:0;padding:0;margin:0;accent-color:var(--accent)}
+.calendar-extras summary{cursor:pointer;min-height:44px;padding-block:10px}
+.calendar-extras [data-kind-fields]{display:contents}
+@media(max-width:370px){
+ .event-schedule .weekday-buttons{grid-template-columns:repeat(4,minmax(44px,1fr))}
+}
+.import-entry .weekday-buttons,.card .event-schedule .weekday-buttons{grid-template-columns:repeat(auto-fit,minmax(44px,1fr))}

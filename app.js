@@ -84,15 +84,58 @@ function scheduleOptions(category){
  return typesForCategory(category).map(({index,label})=>'<option value="'+index+'">'+esc(label)+'</option>').join('');
 }
 function schedulePicker(existing=null,scope=''){
- const defaultCategory=(option.category.includes(existing?.category)?existing.category:'')||(scope==='college'?'College':page==='Calendar'&&category!=='All'?category:'Personal');
+ const scopedType=scheduleTypes.find(([,kind])=>kind===scope);
+ const defaultCategory=(option.category.includes(existing?.category)?existing.category:'')||(scope==='college'?'College':scopedType?.[0]||(page==='Calendar'&&category!=='All'?category:'Personal'));
  const categoryField=scope==='college'?'<input type="hidden" name="scheduleCategory" value="College">':field('scheduleCategory',defaultCategory,option.category);
  const options=scope==='college'?typesForCategory('College').filter(x=>x.group==='College').map(({index,label})=>'<option value="'+index+'">'+label+'</option>').join(''):scheduleOptions(defaultCategory);
+ if(!existing){
+  const initial={date:selected};
+  const extras='<details class="calendar-extras"><summary>Event type and details</summary><div class="fields">'+
+   categoryField+label('scheduleType','<select name="scheduleType">'+options+'</select>')+
+   '<div data-kind-fields></div>'+field('notes','')+'</div></details>';
+  open('Add to Calendar','<div class="calendar-name"><label>Task or class name<input name="title" placeholder="Enter name" required></label></div>'+
+   scheduleEditor('event',initial)+extras,values=>{
+    const timing=readSchedule('event',values,initial);
+    if(!timing)return false;
+    const [group,kind,,type]=scheduleTypes[Number(values.scheduleType)];
+    const title=values.title.trim();
+    if(!title)return semesterError('Enter a name for this event.');
+    if(kind==='Recovery routine'&&!drills(values.drillText||'').length)return semesterError('Add a routine step under Event type and details.');
+    const event={id:uid(),kind,category:group==='Personal'?values.scheduleCategory:group,title,type,notes:values.notes,
+     priority:values.priority||'Normal',eligible:values.eligible==='on',explicitScheduleType:true,
+     ...Object.fromEntries(['course','project','drillText','mode','duration','streams','status','target','value','units','milestones','grade','possible'].filter(k=>k in values).map(k=>[k,values[k]])),
+     ...timing};
+    if(duplicateSchedule(event))return semesterError('This event is already on your schedule.');
+    if(blockers.has(kind)&&rows().some(b=>blockers.has(b.kind)&&scheduleMatch(event,b,overlaps))&&!confirm('This overlaps with another event. Save anyway?'))return false;
+    reconcile([event],today);
+    const next={...db,rows:[...rows(),event]};
+    if(!save(next))return false;
+    db=next;toast('Saved');
+   },'',null,'Add to Calendar');
+  const typeSelect=dialog.querySelector('[name=scheduleType]');
+  const defaultKind=scope==='college'?'Class':scopedType?.[1]||(defaultCategory==='Personal'?'Task':null);
+  const preferred=[...typeSelect.options].find(o=>defaultKind?scheduleTypes[o.value][1]===defaultKind:scheduleTypes[o.value][0]===defaultCategory);
+  if(preferred)typeSelect.value=preferred.value;
+  calendarTypeFields();
+  return;
+ }
  open(existing?'Change event type':'Add to calendar','<div class="fields">'+categoryField+label('scheduleType','<select name="scheduleType">'+options+'</select>')+'</div>',
   values=>{
    const [,kind,,type]=scheduleTypes[Number(values.scheduleType)];
    entry(kind,existing,{category:values.scheduleCategory,requireScheduleDate:true,...(type?{type}:{})});
    return false;
   },'',null,'Continue');
+}
+function calendarTypeFields(){
+ const target=dialog.querySelector('[data-kind-fields]');
+ if(!target)return;
+ const [,kind]=scheduleTypes[Number(dialog.querySelector('[name=scheduleType]').value)];
+ const defaults={eligible:['Task','Assignment','Workout','Lift'].includes(kind),priority:'Normal',status:'Unreleased',mode:'Solo'};
+ target.innerHTML=def[kind][1].split(' ').filter(k=>!scheduleFields.has(k)&&!['notes','canceled','type'].includes(k)).map(k=>{
+  const options=k==='course'||k==='project'?[['','None'],...rows().filter(r=>r.kind===(k==='course'?'Course':'Project')).map(r=>[r.id,r.title])]:
+   k==='status'?['Unreleased','Released']:option[k];
+  return field(k,defaults[k],options);
+ }).join('');
 }
 const scheduleTitle=r=>r.title.trim().replace(/\s+/g,' ').toLowerCase();
 function scheduleKey(r){
@@ -208,7 +251,7 @@ function calendar(filter=()=>true,mode=view,kind=''){
  if(mode==='Month') body='<div class="calendar">'+weekday.map(w=>'<small>'+w+'</small>').join('')+'<span></span>'.repeat(dateAt(first).getDay())+Array.from({length},(_,i)=>cell(shift(first,i))).join('')+'</div>';
  if(mode==='Week'){const start=shift(cursor,-c.getDay());body='<div class="calendar">'+weekday.map(w=>'<small>'+w+'</small>').join('')+Array.from({length:7},(_,i)=>cell(shift(start,i))).join('')+'</div>'}
  if(mode==='Year')body='<div class="sections">'+Array.from({length:12},(_,m)=>button(format(day(new Date(year,m,1)),{month:'short'}),'month',day(new Date(year,m,1)))).join('')+'</div>';
- return '<div class="toolbar"><h3>'+esc(mode==='Year'?year:format(cursor,mode==='Day'?{month:'long',day:'numeric',year:'numeric'}:{month:'long',year:'numeric'}))+'</h3><div class="actions">'+button('‹','move','-1')+button('Today','date',today)+button('›','move','1')+'</div></div>'+body+'<div class="row calendar-day-actions"><strong>'+esc(format(selected,{weekday:'long',month:'short',day:'numeric'}))+'</strong><div class="actions">'+(kind&&kind!=='college'?button('+ Add','add',kind):button('+ Add','schedulePicker',kind))+button('Import events','importEvents',kind)+'</div></div>'+list(calendarAt(selected,filter),selected,'Nothing scheduled for this date.');
+ return '<div class="toolbar"><h3>'+esc(mode==='Year'?year:format(cursor,mode==='Day'?{month:'long',day:'numeric',year:'numeric'}:{month:'long',year:'numeric'}))+'</h3><div class="actions">'+button('‹','move','-1')+button('Today','date',today)+button('›','move','1')+'</div></div>'+body+'<div class="row calendar-day-actions"><strong>'+esc(format(selected,{weekday:'long',month:'short',day:'numeric'}))+'</strong><div class="actions">'+button('+ Add','schedulePicker',kind)+button('Import events','importEvents',kind)+'</div></div>'+list(calendarAt(selected,filter),selected,'Nothing scheduled for this date.');
 }
 const epoch='2026-01-01';
 const initialQuotes=QUOTES.map((text,i)=>({id:'q'+i,text}));
@@ -454,6 +497,13 @@ function open(title,body,onSubmit,footer='',autosave=null,submitLabel='Save'){
   const box=e.target.closest('[data-schedule]');
   if(!box)return;
   const prefix=box.dataset.schedule;
+  if(e.target.matches('[data-schedule-time]')){
+   const row=e.target.closest('[data-slot]');
+   row.querySelector('select').value=[...row.querySelectorAll('[data-schedule-time]')].some(input=>input.value.trim())?'Timed':'Untimed';
+  }
+  if(e.target.name.startsWith(prefix+'Mode')&&e.target.value==='Untimed'){
+   for(const input of e.target.closest('[data-slot]').querySelectorAll('[data-schedule-time]'))input.value='';
+  }
   if(e.target.name===prefix+'Date'&&e.target.value){
    const active=[...box.querySelectorAll('[data-weekday][aria-pressed="true"]')];
    if(!box.dataset.customDays&&active.length===1&&Number(active[0].dataset.weekday)===weekdayNumber(box.dataset.lastDate||e.target.defaultValue||e.target.value)){
@@ -465,7 +515,7 @@ function open(title,body,onSubmit,footer='',autosave=null,submitLabel='Save'){
   if(e.target.name===prefix+'Different'&&e.target.checked&&!box.dataset.customTimes){
    const shared=box.querySelector('[data-slot="Shared"]');
    for(const row of box.querySelectorAll('[data-slot]:not([data-slot="Shared"])')){
-    [...row.querySelectorAll('select')].forEach((el,i)=>el.value=shared.querySelectorAll('select')[i].value);
+    [...row.querySelectorAll('input,select')].forEach((el,i)=>el.value=shared.querySelectorAll('input,select')[i].value);
    }
   }
   if(e.target.name===prefix+'Different'&&e.target.checked)box.dataset.customTimes='true';
@@ -501,7 +551,7 @@ function entry(kind,existing=null,prefill={},edit=null){
  const isScheduled=calendarKinds.has(kind);
  const editorRow=edit?.scope==='one'?{...r,...occurrenceAt(existing,edit.date),date:edit.date,schedule:null,repeat:'',until:''}:
   edit?.scope==='future'?{...r,date:edit.date,schedule:futureRule(r,edit.date)}:r;
- const titleField=autoTitle.has(kind)?'':field('title',r.title,null,'required');
+ const titleField=autoTitle.has(kind)?'':isScheduled?'<div class="calendar-name"><label>Name<input name="title" placeholder="Enter name" value="'+esc(r.title)+'" required></label></div>':field('title',r.title,null,'required');
  const fixedCategory=!['Task','Event','Goal','Note'].includes(kind);
  const requiredDate=fields.includes('date')&&(prefill.requireScheduleDate||!['Song','Goal','Project task'].includes(kind));
  let entryId=existing?.id||prefill.id||uid();
@@ -813,8 +863,13 @@ document.addEventListener('submit',e=>{
 });
 document.addEventListener('change',async e=>{
  if(e.target.name==='scheduleCategory'){
-  dialog.querySelector('[name=scheduleType]').innerHTML=scheduleOptions(e.target.value);
+  const select=dialog.querySelector('[name=scheduleType]');
+  const previous=select.value;
+  select.innerHTML=scheduleOptions(e.target.value);
+  if([...select.options].some(o=>o.value===previous))select.value=previous;
+  calendarTypeFields();
  }
+ if(e.target.name==='scheduleType')calendarTypeFields();
  if(e.target.name==='theme'&&dialog.contains(e.target)){db.theme=e.target.value;applyTheme();save()}
  if(e.target.name?.match(/^area\d+$/))dialog.querySelector('[data-act=bodySpot][data-value="'+e.target.name.slice(4)+'"]').setAttribute('aria-pressed',e.target.checked);
  if(e.target.id==='calendarFilter'){category=e.target.value;render()}
@@ -1146,54 +1201,63 @@ function derivedSchedule(r,d,term){
 function scheduleEditor(prefix,r,{single=false,term=null,optional=false}={}){
  const d=r.date||term?.date||selected;
  const s=derivedSchedule(r,d,term);
- const cadenceOptions=[['Once','Selected days this week'],['Weekly','Every week'],['Biweekly','Every other week']];
+ const cadenceOptions=[['Once','Selected days this week only'],['Weekly','Repeat every week'],['Biweekly','Repeat every other week']];
  if(s.cadence==='Legacy')cadenceOptions.push(['Legacy','Keep existing '+r.repeat.toLowerCase()+' recurrence']);
  const terms=[['','Select a semester'],...semesters().map(t=>[t.id,t.title])];
- const endOptions=[['Date','Custom date'],['Semester','End of selected semester'],['Never','Never']];
+ const endOptions=[['Semester','End of semester'],['Date','Custom end date'],['Never','Never']];
  const dayButtons=dayOrder.map(i=>'<button type="button" class="chip" data-weekday="'+i+'" aria-label="'+weekdays[i]+'" aria-pressed="'+Object.hasOwn(s.days,i)+'">'+weekdays[i].slice(0,3)+'</button>').join('');
  function timeRow(key,title,slot){
   const mode=slot?.modeOfTime||(slot?.time?'Timed':'Untimed');
-  return '<div class="event-time" data-slot="'+key+'"><strong>'+title+'</strong>'+
-   '<label>Time setting<select name="'+prefix+'Mode'+key+'">'+editorOptions([['Timed','Timed'],['Untimed','Untimed'],['AllDay','All day']],mode)+'</select></label>'+
-   '<div data-timed>'+clockField(prefix+'Start'+key,slot?.time,false,'Start time')+clockField(prefix+'End'+key,slot?.end,false,'End time (optional)')+'</div></div>';
+  return '<div class="event-time" data-slot="'+key+'">'+(title?'<strong>'+title+'</strong>':'')+
+   '<div data-timed>'+scheduleTime(prefix+'Start'+key,'Start time',slot?.time,'10:00 AM')+
+   scheduleTime(prefix+'End'+key,'End time',slot?.end,'11:00 AM')+'</div>'+
+   '<label class="time-setting">Time setting<select name="'+prefix+'Mode'+key+'">'+editorOptions([['Timed','Timed'],['Untimed','Untimed'],['AllDay','All day']],mode)+'</select></label></div>';
  }
  const firstSlot=Object.values(s.days)[0]||{};
  const different=Object.values(s.days).some(slot=>JSON.stringify(slot)!==JSON.stringify(firstSlot));
- return '<fieldset class="event-schedule" data-schedule="'+prefix+'" data-single="'+single+'" '+(r.schedule?'data-custom-days="true" ':'')+(different?'data-custom-times="true"':'')+'><legend>Schedule</legend>'+
+ const controls=timeRow('Shared','',firstSlot)+(single?'':dayOrder.map(i=>timeRow(i,weekdays[i],s.days[i]||firstSlot)).join(''));
+ return '<fieldset class="event-schedule" aria-label="Schedule" data-schedule="'+prefix+'" data-single="'+single+'" '+(r.schedule?'data-custom-days="true" ':'')+(different?'data-custom-times="true"':'')+'>'+
+  (single?'':'<div data-weekdays><strong>Days of the week</strong><div class="weekday-buttons">'+dayButtons+'</div></div>')+
+  controls+
+  (single?'':'<label class="event-toggle"><input type="checkbox" name="'+prefix+'Different" '+(different?'checked':'')+'> Different times for each day</label>')+
   '<label>'+(single?'Occurrence date':'Start date')+'<input type="date" name="'+prefix+'Date" value="'+esc(optional&&!r.date?'':d)+'" '+(optional?'':'required')+'></label>'+
-  (single?'':'<div data-pattern><div><strong>Days of the week</strong><div class="weekday-buttons">'+dayButtons+'</div></div>'+
-  '<label>Repeat<select name="'+prefix+'Cadence">'+editorOptions(cadenceOptions,s.cadence)+'</select></label>'+
-  '<div data-cutoff><label>Repeat ends<select name="'+prefix+'EndType">'+editorOptions(endOptions,s.endType)+'</select></label>'+
+  (single?'':scheduleRadios(prefix+'Cadence','Repeat',cadenceOptions,s.cadence)+
+  '<div data-cutoff>'+scheduleRadios(prefix+'EndType','Stop repeating',endOptions,s.endType)+
   '<label data-end-date>End date<input type="date" name="'+prefix+'Until" value="'+esc(s.until||'')+'"></label>'+
-  '<label data-end-semester>Semester<select name="'+prefix+'Semester">'+editorOptions(terms,s.semester)+'</select></label></div>'+
-  '<label class="event-toggle"><input type="checkbox" name="'+prefix+'Different" '+(different?'checked':'')+'> Different times for each day</label></div>')+
-  timeRow('Shared',single?'Time':'Time for selected days',firstSlot)+
-  (single?'':dayOrder.map(i=>timeRow(i,weekdays[i],s.days[i]||firstSlot)).join(''))+'</fieldset>';
+  '<label data-end-semester>Semester<select name="'+prefix+'Semester">'+editorOptions(terms,s.semester||preferredSemester()?.id)+'</select></label></div>')+'</fieldset>';
+}
+function scheduleRadios(name,heading,options,selected){
+ return '<fieldset class="schedule-radio"><legend>'+heading+'</legend>'+options.map(([value,text])=>
+  '<label><input type="radio" name="'+name+'" value="'+value+'" '+(value===selected?'checked':'')+'>'+text+'</label>').join('')+'</fieldset>';
+}
+function scheduleTime(name,label,value,placeholder){
+ return '<label>'+label+'<input data-schedule-time name="'+name+'" value="'+esc(displayTime(value))+'" placeholder="'+placeholder+'" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>';
 }
 function editorOptions(options,selected){
  return options.map(([v,title])=>'<option value="'+esc(v)+'"'+(v===selected?' selected':'')+'>'+esc(title)+'</option>').join('');
 }
 function syncScheduleEditor(box){
  const p=box.dataset.schedule, control=name=>box.querySelector('[name="'+p+name+'"]');
- const single=box.dataset.single==='true', cadence=control('Cadence')?.value||'Once';
+ const checked=name=>box.querySelector('[name="'+p+name+'"]:checked')?.value;
+ const single=box.dataset.single==='true', cadence=checked('Cadence')||'Once';
  const different=control('Different')?.checked&&cadence!=='Legacy';
  const cutoff=box.querySelector('[data-cutoff]');
  if(cutoff){
   cutoff.hidden=cadence==='Once'||cadence==='Legacy';
-  box.querySelector('[data-end-date]').hidden=control('EndType').value!=='Date';
-  box.querySelector('[data-end-semester]').hidden=control('EndType').value!=='Semester';
-  box.querySelector('.weekday-buttons').hidden=cadence==='Legacy';
+  box.querySelector('[data-end-date]').hidden=checked('EndType')!=='Date';
+  box.querySelector('[data-end-semester]').hidden=checked('EndType')!=='Semester';
+  box.querySelector('[data-weekdays]').hidden=cadence==='Legacy';
   control('Different').closest('label').hidden=cadence==='Legacy';
  }
  for(const row of box.querySelectorAll('[data-slot]')){
   const slot=row.dataset.slot;
   row.hidden=slot==='Shared'?different:single||!different||!box.querySelector('[data-weekday="'+slot+'"][aria-pressed="true"]');
   const timed=row.querySelector('[data-timed]');
-  timed.hidden=control('Mode'+slot).value!=='Timed';
-  for(const select of timed.querySelectorAll('select')){
-   select.disabled=row.hidden||timed.hidden;
-   if(select.disabled)select.setCustomValidity('');
+  const mode=control('Mode'+slot).value;
+  for(const input of timed.querySelectorAll('input')){
+   input.disabled=row.hidden||mode==='AllDay';
   }
+  timed.hidden=mode==='AllDay';
  }
 }
 function readSchedule(prefix,v,prior={},single=false){
@@ -1205,9 +1269,12 @@ function readSchedule(prefix,v,prior={},single=false){
  const slots={};
  for(const i of days.length?days:[weekdayNumber(date)]){
   const k=prefix+(v[prefix+'Different']&&cadence!=='Legacy'?i:'Shared');
-  const suffix=k.slice(prefix.length), mode=v[prefix+'Mode'+suffix];
-  const time=mode==='Timed'?v[prefix+'Start'+suffix]:'', end=mode==='Timed'?v[prefix+'End'+suffix]:'';
-  if(mode==='Timed'&&(!time||end&&end<=time)){
+  const suffix=k.slice(prefix.length);
+  const start=v[prefix+'Start'+suffix]?.trim(), finish=v[prefix+'End'+suffix]?.trim();
+  const mode=v[prefix+'Mode'+suffix]==='AllDay'?'AllDay':start||finish||v[prefix+'Mode'+suffix]==='Timed'?'Timed':'Untimed';
+  const parse=value=>clockParts(value)?value:importClock(value||'');
+  const time=mode==='Timed'?parse(start):'', end=mode==='Timed'?parse(finish):'';
+  if(mode==='Timed'&&(!time||finish&&!end||end&&end<=time)){
    semesterError('Enter a start time and, if needed, an end time after it.');return null;
   }
   slots[i]={time,end,modeOfTime:mode};
