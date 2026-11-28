@@ -1,6 +1,6 @@
 const scope = self.registration.scope;
 const prefix = 'lifeos-pages-' + scope + ':';
-const cacheName = prefix + '4';
+const cacheName = prefix + '5';
 const assets = ['./','./index.html','./core.js','./quotes.js','./app.js','./wellness.js','./refresh.css','./manifest.webmanifest','./icon-192.png','./icon-512.png','./apple-touch-icon.png'];
 const urls = new Set(assets.map(path => new URL(path, scope).href));
 

@@ -356,7 +356,7 @@ function subpage(){
  if(section==='College'){
   const buckets={'Overdue':[],'Today':[],'Tomorrow':[],'Next 7 days':[],'Upcoming':[],'Completed':[],'Canceled':[]};
   for(const r of [...items].reverse()){const label=r.canceled?'Canceled':doneOn(r,r.date)?'Completed':r.date<today?'Overdue':r.date===today?'Today':r.date===shift(today,1)?'Tomorrow':r.date<=shift(today,7)?'Next 7 days':'Upcoming';buckets[label].push(r)}
-  return top+'<div class="sections">'+button('College Schedule','section','College Schedule')+button('Semesters','section','Semesters')+button('My Courses','section','My Courses')+button('Study Planner','section','Study Planner')+button('College Notes','section','College Notes')+'</div>'+controls+'<div class="grid">'+Object.entries(buckets).map(([label,entries])=>card(label,list(entries))).join('')+'</div>';
+  return '<div class="stack">'+semesterOverview(preferredSemester())+'</div>'+top+'<div class="sections">'+button('College Schedule','section','College Schedule')+button('Semesters','section','Semesters')+button('My Courses','section','My Courses')+button('Study Planner','section','Study Planner')+button('College Notes','section','College Notes')+'</div>'+controls+'<div class="grid">'+Object.entries(buckets).map(([label,entries])=>card(label,list(entries))).join('')+'</div>';
  }
  if(section==='My Courses'){
   let gpa=0,credits=0;
@@ -407,8 +407,8 @@ function clockField(name,value,required,heading=''){
  return '<fieldset class="wide" data-clock="'+name+'" style="grid-column:1/-1;min-width:0;margin:0;padding:0;border:0"><legend style="padding:0;font-size:.91rem;margin-bottom:6px">'+esc(title)+'</legend>'+
   '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">'+select('hour',clockHours,'Hour')+select('minute',clockMinutes)+select('period',clockPeriods,'AM/PM')+'</div></fieldset>';
 }
-function formValues(form){
- const values=Object.fromEntries(new FormData(form));
+function formValues(form,submitter){
+ const values=Object.fromEntries(new FormData(form,submitter));
  for(const group of form.querySelectorAll('[data-clock]')){
   const name=group.dataset.clock;
   const hour=values[name+'-hour'], minute=values[name+'-minute'], period=values[name+'-period'];
@@ -448,7 +448,7 @@ function open(title,body,onSubmit,footer='',autosave=null,submitLabel='Save'){
  });
  form.onsubmit=e=>{
   e.preventDefault();
-  const values=formValues(form);
+  const values=formValues(form,e.submitter);
   if(!values||onSubmit(values)===false)return;
   dialog.close();render();
  };
@@ -570,7 +570,27 @@ document.addEventListener('click',e=>{
   if(mode==='Day'||mode==='Week')cursor=selected=shift(cursor,n*(mode==='Week'?7:1));
   else {const dt=dateAt(cursor);cursor=selected=day(new Date(dt.getFullYear()+(mode==='Year'?n:0),dt.getMonth()+(mode==='Month'?n:0),1))}
  }
- else if(act==='semesterSelect')activeSemester=value;
+ else if(act==='semesterSelect'){activeSemester=value;timetableDate='';page='Productivity';section='Semesters';window.scrollTo(0,0)}
+ else if(act==='termWeek')timetableDate=value;
+ else if(act==='termCalendar'){selected=cursor=value;page='Calendar';section='';view='Month';category='All';window.scrollTo(0,0)}
+ else if(act==='classAdd'&&r){classForm(r);return}
+ else if(act==='classEdit'&&r){classForm(get(r.semester),r);return}
+ else if(act==='classImport'&&r){importClasses(r);return}
+ else if(act==='classTimeAdd'){
+  const times=dialog.querySelector('[data-class-times]');
+  const index=Number(times.dataset.next);
+  times.insertAdjacentHTML('beforeend',classTimeRow(index));times.dataset.next=index+1;return;
+ }
+ else if(act==='classTimeRemove'){
+  const times=dialog.querySelector('[data-class-times]');
+  if(times.children.length===1){semesterError('Keep at least one meeting time.');return}
+  times.querySelector('[data-class-time="'+value+'"]').remove();return;
+ }
+ else if(act==='classDelete'&&r){
+  if(!confirm('Remove this class from future calendars? Earlier meetings, grades and notes will stay saved.'))return;
+  setClassMeetings(r,get(r.semester),[],(r.meetings||[]).filter(m=>!m.until||m.until>=today));
+  r.scheduleHidden=true;save();
+ }
  else if(act==='semesterEdit'){semesterEdit(r);return}
  else if(act==='semesterCourse'&&r){entry('Course',null,{semester:r.id});return}
  else if(act==='meetingEdit'&&r){meetingEdit(r,d);return}
@@ -713,7 +733,7 @@ document.addEventListener('change',async e=>{
  }
 });
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-let activeSemester='';
+let activeSemester=null;
 const semesters=()=>rows().filter(r=>r.kind==='Semester');
 const coursesFor=s=>rows().filter(r=>r.kind==='Course'&&r.semester===s.id);
 const termState=s=>today>s.until?'Archived':today<s.date?'Upcoming':'Current';
@@ -753,21 +773,21 @@ function scheduledRows(d){
 }
 function semesterPage(){
  const terms=semesters().sort((a,b)=>b.date.localeCompare(a.date));
- const s=get(activeSemester);
+ const s=activeSemester===null?preferredSemester():get(activeSemester);
  const index=['Current','Upcoming','Archived'].map(state=>card(state,terms.filter(x=>termState(x)===state).map(x=>
   '<div class="row"><div><strong>'+esc(x.title)+'</strong><br><small>'+esc(format(x.date,{month:'short',day:'numeric',year:'numeric'})+' – '+format(x.until,{month:'short',day:'numeric',year:'numeric'}))+'</small></div>'+button('Open','semesterSelect',x.id)+'</div>').join('')||'<p class="empty">No '+state.toLowerCase()+' semesters.</p>')).join('');
  if(!s)return '<div class="sections">'+button('+ Semester','semesterEdit','','primary')+'</div><div class="stack">'+index+'</div>';
  const courses=coursesFor(s);
  const cards=courses.map(c=>{
   const linked=rows().filter(r=>r.course===c.id&&['Assignment','Exam','Note'].includes(r.kind));
-  const meetings=(c.meetings||[]).map(m=>'<div class="row"><div><strong>'+weekdays[m.weekday]+'</strong><br><small>'+displayTime(m.time)+' – '+displayTime(m.end)+(m.room?' · '+esc(m.room):'')+(m.until?' · Through '+esc(format(m.until)):'')+'</small></div>'+((!m.until||m.until>=today)&&termState(s)!=='Archived'?button('Edit','meetingEdit',c.id+'|'+m.id):'')+'</div>').join('');
-  return card(esc(c.title),'<p class="muted">'+esc([c.professor,c.room].filter(Boolean).join(' · '))+'</p><div class="sections">'+button('Edit course','edit',c.id)+button('+ Meeting','meetingEdit',c.id)+'</div>'+
+  const meetings=(c.meetings||[]).map(m=>'<div class="row"><div><strong>'+weekdays[m.weekday]+'</strong><br><small>'+displayTime(m.time)+' – '+displayTime(m.end)+(m.room?' · '+esc(m.room):'')+(m.until?' · Through '+esc(format(m.until)):'')+'</small></div>'+((!m.until||m.until>=today)&&termState(s)!=='Archived'&&!c.scheduleHidden?button('Edit','meetingEdit',c.id+'|'+m.id):'')+'</div>').join('');
+  return card(esc(c.title),'<p class="muted">'+esc([c.professor,c.room,c.scheduleHidden?'Removed from future timetable':''].filter(Boolean).join(' · '))+'</p><div class="sections">'+button('Details & grades','edit',c.id)+(!c.scheduleHidden&&termState(s)!=='Archived'?button('Edit Class','classEdit',c.id)+button('Delete Class','classDelete',c.id):'')+'</div>'+
    (meetings||'<p class="empty">Add meeting days and times to schedule this class.</p>')+'<details><summary>Assignments, grades & notes</summary>'+list(linked,undefined,'Nothing linked to this course yet.')+'</details>');
  }).join('');
  const breaks=(s.breaks||[]).map(b=>'<div class="row"><div><strong>'+esc(b.title)+'</strong><br><small>'+esc(format(b.date)+' – '+format(b.until))+'</small></div>'+button('Edit','breakEdit',s.id+'|'+b.id)+'</div>').join('');
- return '<div class="sections">'+button('All semesters','semesterSelect')+button('Edit semester','semesterEdit',s.id)+button('+ Course','semesterCourse',s.id,'primary')+'</div><div class="stack">'+
+ return '<div class="sections">'+button('All semesters','semesterSelect')+button('Edit semester','semesterEdit',s.id)+(termState(s)!=='Archived'?button('+ Add Class','classAdd',s.id,'primary')+button('Import Schedule','classImport',s.id):'')+'</div><div class="stack">'+
   card(esc(s.title),'<p>'+esc(termState(s)+' · '+format(s.date)+' – '+format(s.until))+'</p>')+
-  cards+card('Holidays & breaks',button('+ Break','breakEdit',s.id)+breaks)+'</div>';
+  weeklyTimetable(s)+cards+card('Holidays & breaks',button('+ Break','breakEdit',s.id)+breaks)+'</div>';
 }
 function semesterError(message){
  dialog.querySelector('[data-dialog-status]').textContent=message;
@@ -785,7 +805,7 @@ function semesterEdit(s){
    const term=s||{id:uid(),kind:'Semester',category:'College'};
    Object.assign(term,v,{title:v.title.trim()});
    if(!s)db.rows.push(term);
-   activeSemester=term.id;save();
+   activeSemester=term.id;timetableDate='';page='Productivity';section='Semesters';save();
  });
 }
 function breakEdit(s,id){
@@ -835,6 +855,130 @@ function classException(token,d){
    m.exceptions={...m.exceptions,[original]:{...v,canceled:!!v.canceled}};
    selected=cursor=v.date;save();
   },m.exceptions?.[original]?button('Restore regular meeting','classReset',token+'|'+d):'');
+}
+
+function preferredSemester(){
+ return semesters().sort((a,b)=>a.date.localeCompare(b.date)).find(s=>termState(s)==='Current')||
+  semesters().sort((a,b)=>a.date.localeCompare(b.date)).find(s=>termState(s)==='Upcoming');
+}
+function semesterOverview(s){
+ if(!s)return card('Semester Schedule','<p class="muted">Set your semester dates to start adding classes.</p><div class="sections">'+button('+ Set up semester','semesterEdit','','primary')+'</div>');
+ return card('Semester Schedule','<strong>'+esc(s.title)+'</strong><p class="muted">'+esc(format(s.date,{month:'short',day:'numeric',year:'numeric'})+' – '+format(s.until,{month:'short',day:'numeric',year:'numeric'}))+'</p>'+
+  '<div class="sections">'+button('+ Add Class','classAdd',s.id,'primary')+button('Open Schedule','semesterSelect',s.id)+'</div>');
+}
+let timetableDate='';
+function weeklyTimetable(s){
+ const anchor=timetableDate&&withinTerm(s,timetableDate)?timetableDate:withinTerm(s,today)?today:s.date;
+ const start=shift(anchor,-((dateAt(anchor).getDay()+6)%7)), end=shift(start,6);
+ const dates=Array.from({length:7},(_,i)=>shift(start,i)).filter(d=>withinTerm(s,d));
+ const classes=dates.map(d=>{
+  const meetings=calendarAt(d,r=>r.meeting&&get(r.course)?.semester===s.id);
+  return '<section><div class="toolbar"><h3>'+esc(format(d,{weekday:'long',month:'short',day:'numeric'}))+'</h3>'+(meetings.length?button('Calendar','termCalendar',d):'')+'</div>'+list(meetings,d,onBreak(s,d)?'Semester break.':'No classes.')+'</section>';
+ }).join('');
+ return card('Weekly Timetable','<div class="toolbar"><strong>'+esc(format(start)+' – '+format(end))+'</strong><div class="actions">'+
+  (start>s.date?button('‹ Previous','termWeek',shift(anchor,-7)<s.date?s.date:shift(anchor,-7)):'')+
+  (end<s.until?button('Next ›','termWeek',shift(anchor,7)>s.until?s.until:shift(anchor,7)):'')+'</div></div><div class="stack" style="margin-top:14px">'+classes+'</div>');
+}
+function classTimeRow(index,m={}){
+ const days=weekdays.map((name,i)=>'<label style="display:flex;align-items:center;gap:6px;min-height:44px"><input type="checkbox" name="day'+index+'_'+i+'" '+(m.days?.includes(i)?'checked':'')+'>'+name.slice(0,3)+'</label>').join('');
+ return '<fieldset data-class-time="'+index+'" style="min-width:0;margin:0;padding:10px;border:1px solid var(--line);border-radius:12px"><legend>Meeting days & times</legend>'+
+  '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px">'+days+'</div>'+
+  clockField('start'+index,m.time,true,'Start time')+clockField('end'+index,m.end,true,'End time')+
+  '<div class="sections">'+button('Remove time','classTimeRemove',index)+'</div></fieldset>';
+}
+function classForm(term,c){
+ const live=(c?.meetings||[]).filter(m=>!m.until||m.until>=today);
+ const groups=new Map();
+ for(const m of live){
+  const key=m.time+'|'+m.end;
+  if(!groups.has(key))groups.set(key,{days:[],time:m.time,end:m.end});
+  groups.get(key).days.push(m.weekday);
+ }
+ const times=[...groups.values()];
+ if(!times.length)times.push({});
+ open(c?'Edit Class':'Add Class','<p class="muted">'+esc(term.title)+'</p><div class="fields">'+field('title',c?.title,null,'required')+
+  field('professor',c?.professor)+field('room',c?.room)+'</div><p class="muted">Select the days that share a time. Add another time for days with a different schedule.</p>'+
+  '<div class="stack" data-class-times data-next="'+times.length+'">'+times.map((m,i)=>classTimeRow(i,m)).join('')+'</div>'+
+  '<div class="sections">'+button('+ Add different time','classTimeAdd')+'</div>',v=>{
+   const meetings=[];
+   for(const row of dialog.querySelectorAll('[data-class-time]')){
+    const i=row.dataset.classTime;
+    const days=weekdays.map((_,n)=>n).filter(n=>v['day'+i+'_'+n]);
+    if(!days.length||!v['start'+i]||v['end'+i]<=v['start'+i])return semesterError('Each meeting needs a day and an end time after the start time.');
+    for(const weekday of days)meetings.push({weekday,time:v['start'+i],end:v['end'+i]});
+   }
+   if(!v.title.trim()||!meetings.length)return semesterError('Enter a class name and at least one meeting time.');
+   if(meetings.some((m,i)=>meetings.slice(0,i).some(n=>m.weekday===n.weekday&&m.time<n.end&&n.time<m.end)))return semesterError('Meeting times overlap on the same day.');
+   if(coursesFor(term).some(x=>x.id!==c?.id&&!x.scheduleHidden&&scheduleTitle(x)===scheduleTitle(v)))return semesterError('A class with this name already exists in this semester.');
+   const savedClass=c||{id:uid(),kind:'Course',category:'College',semester:term.id};
+   Object.assign(savedClass,{title:v.title.trim(),professor:v.professor.trim(),room:v.room.trim()});
+   setClassMeetings(savedClass,term,meetings,live);
+   if(!c)db.rows.push(savedClass);
+   save();
+   if(v.addAnother){render();classForm(term);return false}
+  },c?'':'<button type="submit" name="addAnother" value="1">Save &amp; Add Another Class</button>');
+}
+function setClassMeetings(c,term,meetings,live){
+ const effective=c.meetings?.length&&today>term.date?today:term.date;
+ const retained=(c.meetings||[]).filter(m=>!live.includes(m));
+ const used=new Set();
+ for(const m of meetings){
+  const old=live.find(n=>!used.has(n)&&n.weekday===m.weekday&&n.time===m.time&&n.end===m.end);
+  if(old){used.add(old);retained.push(old);continue}
+  const related=live.find(n=>n.weekday===m.weekday);
+  const exceptions=Object.fromEntries(Object.entries(related?.exceptions||{}).filter(([d])=>d>=effective));
+  retained.push({...m,id:uid(),from:effective,exceptions});
+ }
+ for(const old of live){
+  if(used.has(old)||old.from>=effective)continue;
+  retained.push({...old,until:shift(effective,-1),exceptions:Object.fromEntries(Object.entries(old.exceptions||{}).filter(([d])=>d<effective))});
+ }
+ c.meetings=retained;
+}
+function importClock(value){
+ const m=/^(1[0-2]|0?[1-9]):([0-5]\d)\s*([AP]M)$/i.exec(value.trim());
+ return m?storedTime(m[1],m[2],m[3].toUpperCase()):'';
+}
+function parseSchedule(text){
+ const classes=new Map(),errors=[];
+ for(const [i,line] of text.split(/\r?\n/).entries()){
+  if(!line.trim())continue;
+  const [title='',days='',start='',end='',professor='',room='',...extra]=line.split(/[|\t]/).map(x=>x.trim());
+  if(i===0&&/^(class|class name|course)$/i.test(title)&&/^days?$/i.test(days))continue;
+  const indices=days.split(/[\s,/]+/).filter(Boolean).map(x=>weekdays.findIndex(d=>[d.toLowerCase(),d.slice(0,3).toLowerCase()].includes(x.toLowerCase())));
+  const time=importClock(start),finish=importClock(end);
+  if(!title||!indices.length||indices.includes(-1)||!time||!finish||finish<=time||extra.length){errors.push('Check line '+(i+1)+'.');continue}
+  const key=scheduleTitle({title});
+  if(!classes.has(key))classes.set(key,{title,professor,room,meetings:[]});
+  const c=classes.get(key);
+  if((professor&&c.professor&&professor!==c.professor)||(room&&c.room&&room!==c.room)){errors.push('Professor or classroom differs on line '+(i+1)+'.');continue}
+  c.professor||=professor;c.room||=room;
+  for(const weekday of new Set(indices)){
+   if(c.meetings.some(m=>m.weekday===weekday&&m.time===time&&m.end===finish))continue;
+   if(c.meetings.some(m=>m.weekday===weekday&&time<m.end&&m.time<finish)){errors.push('Times overlap on line '+(i+1)+'.');continue}
+   c.meetings.push({weekday,time,end:finish});
+  }
+ }
+ return {classes:[...classes.values()],errors};
+}
+function importClasses(term,source=''){
+ open('Import class schedule','<p class="muted">Paste one row per meeting time using pipes or tabs. Repeat the class name for different times. Professor and classroom are optional.</p>'+
+  '<p><small>Class | Days | Start | End | Professor | Classroom</small><br><small>Economics | Mon Wed | 9:00 AM | 10:15 AM | Dr. Lee | A-12</small></p>'+
+  '<label>Schedule<textarea name="scheduleText" rows="7" required>'+esc(source)+'</textarea></label>',v=>{
+   const {classes,errors}=parseSchedule(v.scheduleText);
+   if(errors.length||!classes.length)return semesterError(errors.join(' ')||'Paste at least one class.');
+   if(classes.some(c=>coursesFor(term).some(x=>!x.scheduleHidden&&scheduleTitle(x)===scheduleTitle(c))))return semesterError('A class in the pasted schedule already exists. Remove that row or edit the existing class.');
+   open('Review '+classes.length+' '+(classes.length===1?'class':'classes'),'<div class="stack">'+classes.map(c=>card(esc(c.title),
+    '<p class="muted">'+esc([c.professor,c.room].filter(Boolean).join(' · '))+'</p>'+c.meetings.map(m=>'<div class="row">'+weekdays[m.weekday]+' · '+displayTime(m.time)+' – '+displayTime(m.end)+'</div>').join(''))).join('')+'</div>',()=>{
+     for(const c of classes){
+      const savedClass={id:uid(),kind:'Course',category:'College',semester:term.id,title:c.title,professor:c.professor,room:c.room};
+      setClassMeetings(savedClass,term,c.meetings,[]);db.rows.push(savedClass);
+     }
+     save();
+    },button('Edit pasted schedule','classImportBack'),null,'Confirm import');
+   dialog.querySelector('[data-act=classImportBack]').onclick=()=>importClasses(term,v.scheduleText);
+   return false;
+  },'',null,'Review classes');
 }
 
 const classified=classifyLegacySchedule(rows());
