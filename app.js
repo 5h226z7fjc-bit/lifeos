@@ -403,7 +403,7 @@ function subpage(){
  if(section==='College'){
   const buckets={'Overdue':[],'Today':[],'Tomorrow':[],'Next 7 days':[],'Upcoming':[],'Completed':[],'Canceled':[]};
   for(const r of [...items].reverse()){const label=r.canceled?'Canceled':doneOn(r,r.date)?'Completed':r.date<today?'Overdue':r.date===today?'Today':r.date===shift(today,1)?'Tomorrow':r.date<=shift(today,7)?'Next 7 days':'Upcoming';buckets[label].push(r)}
-  return '<div class="stack">'+semesterOverview(preferredSemester())+'</div>'+top+'<div class="sections">'+button('College Schedule','section','College Schedule')+button('Semesters','section','Semesters')+button('My Courses','section','My Courses')+button('Study Planner','section','Study Planner')+button('College Notes','section','College Notes')+'</div>'+controls+'<div class="grid">'+Object.entries(buckets).map(([label,entries])=>card(label,list(entries))).join('')+'</div>';
+  return '<div class="stack">'+semesterSettings()+semesterOverview(preferredSemester())+'</div>'+top+'<div class="sections">'+button('College Schedule','section','College Schedule')+button('Semesters','section','Semesters')+button('My Courses','section','My Courses')+button('Study Planner','section','Study Planner')+button('College Notes','section','College Notes')+'</div>'+controls+'<div class="grid">'+Object.entries(buckets).map(([label,entries])=>card(label,list(entries))).join('')+'</div>';
  }
  if(section==='My Courses'){
   let gpa=0,credits=0;
@@ -445,31 +445,89 @@ function storedTime(hour,minute,period){
 }
 function clockField(name,value,required,heading=''){
  const title=heading||names[name]||{bedtime:'Bedtime',wake:'Wake time',journalTime:'Journal reminder time'}[name];
- const parts=clockParts(value)||{hour:'',minute:'00',period:''};
- function select(part,options,placeholder){
-  return '<select name="'+name+'-'+part+'" data-clock-part="'+part+'" aria-label="'+esc(title)+' '+part+'" style="padding-inline:4px"'+(required&&part!=='minute'?' required':'')+'>'+
-   (placeholder?'<option value="">'+placeholder+'</option>':'')+
-   options.map(option=>'<option'+(option===parts[part]?' selected':'')+'>'+option+'</option>').join('')+'</select>';
+ return timeControl(name,title,value,{required,wide:true});
+}
+function timeControl(name,title,value,{required=false,wide=false,schedule=false}={}){
+ const display=displayTime(value);
+ return '<div class="time-control'+(wide?' wide':'')+'" data-time-control><span>'+esc(title)+'</span>'+
+  '<input type="hidden" name="'+esc(name)+'" value="'+esc(display?value:'')+'" '+(required?'data-time-required ':'')+(schedule?'data-schedule-time':'')+'>'+
+  '<button type="button" data-time-open data-time-title="'+esc(title)+'" aria-haspopup="dialog" aria-label="'+esc(title+': '+(display||'Choose time'))+'">'+
+  (display||'Choose time')+'</button></div>';
+}
+function setTimeControl(control,value,notify=false){
+ const input=control.querySelector('input'), btn=control.querySelector('[data-time-open]');
+ input.value=value;
+ const text=displayTime(value)||'Choose time';
+ btn.textContent=text;
+ btn.setAttribute('aria-label',btn.dataset.timeTitle+': '+text);
+ if(notify)input.dispatchEvent(new Event('change',{bubbles:true}));
+}
+function openTimeWheel(trigger){
+ const control=trigger.closest('[data-time-control]');
+ const input=control.querySelector('input');
+ const parts=clockParts(input.value)||{hour:'9',minute:'00',period:'AM'};
+ const columns=[['Hours',clockHours,parts.hour],['Minutes',clockMinutes,parts.minute],['AM or PM',clockPeriods,parts.period]];
+ const picker=document.createElement('dialog');
+ picker.className='time-wheel-dialog';
+ picker.setAttribute('aria-label',trigger.dataset.timeTitle);
+ picker.innerHTML='<div class="time-wheel-header"><button type="button" data-wheel-cancel>Cancel</button><h2>'+esc(trigger.dataset.timeTitle)+
+  '</h2><button type="button" class="primary" data-wheel-done>Done</button></div>'+
+  '<div class="time-wheels">'+columns.map(([heading,options])=>
+   '<div class="time-wheel-column" role="listbox" aria-label="'+heading+'" tabindex="0">'+
+   options.map((value,i)=>'<button type="button" role="option" tabindex="-1" aria-selected="false" data-wheel-index="'+i+'">'+value+'</button>').join('')+
+   '</div>').join('')+'</div>'+
+  (!input.hasAttribute('data-time-required')?'<button type="button" class="time-wheel-clear" data-wheel-clear>Clear time</button>':'');
+ document.body.append(picker);
+ picker.addEventListener('close',()=>{picker.remove();if(trigger.isConnected)trigger.focus({preventScroll:true})},{once:true});
+ picker.showModal();
+ const wheels=[...picker.querySelectorAll('.time-wheel-column')];
+ function rowHeight(wheel){return wheel.firstElementChild.getBoundingClientRect().height}
+ function wheelIndex(wheel){
+  return Math.min(wheel.children.length-1,Math.max(0,Math.round(wheel.scrollTop/rowHeight(wheel))));
  }
- return '<fieldset class="wide" data-clock="'+name+'" style="grid-column:1/-1;min-width:0;margin:0;padding:0;border:0"><legend style="padding:0;font-size:.91rem;margin-bottom:6px">'+esc(title)+'</legend>'+
-  '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">'+select('hour',clockHours,'Hour')+select('minute',clockMinutes)+select('period',clockPeriods,'AM/PM')+'</div></fieldset>';
+ function mark(wheel){
+  const index=wheelIndex(wheel);
+  if(Number(wheel.dataset.index)===index)return;
+  if(wheel.dataset.index!==undefined)wheel.children[Number(wheel.dataset.index)].setAttribute('aria-selected','false');
+  wheel.children[index].setAttribute('aria-selected','true');
+  wheel.dataset.index=index;
+ }
+ function move(wheel,index){
+  const clamped=Math.min(wheel.children.length-1,Math.max(0,index));
+  wheel.scrollTop=clamped*rowHeight(wheel);
+  mark(wheel);
+ }
+ wheels.forEach((wheel,i)=>{
+  move(wheel,columns[i][1].indexOf(columns[i][2]));
+  wheel.addEventListener('scroll',()=>mark(wheel),{passive:true});
+  wheel.addEventListener('click',e=>{
+   const option=e.target.closest('[data-wheel-index]');
+   if(option)move(wheel,Number(option.dataset.wheelIndex));
+  });
+  wheel.addEventListener('keydown',e=>{
+   const delta={ArrowUp:-1,ArrowDown:1,PageUp:-5,PageDown:5}[e.key];
+   if(delta===undefined)return;
+   e.preventDefault();move(wheel,wheelIndex(wheel)+delta);
+  });
+ });
+ picker.querySelector('[data-wheel-cancel]').onclick=()=>picker.close();
+ picker.querySelector('[data-wheel-done]').onclick=()=>{
+  const [hour,minute,period]=wheels.map((wheel,i)=>columns[i][1][wheelIndex(wheel)]);
+  setTimeControl(control,storedTime(hour,minute,period),true);
+  picker.close();
+ };
+ const clear=picker.querySelector('[data-wheel-clear]');
+ if(clear)clear.onclick=()=>{setTimeControl(control,'',true);picker.close()};
 }
 function formValues(form,submitter){
- const values=Object.fromEntries(new FormData(form,submitter));
- for(const group of form.querySelectorAll('[data-clock]')){
-  if(group.querySelector('select').disabled)continue;
-  const name=group.dataset.clock;
-  const hour=values[name+'-hour'], minute=values[name+'-minute'], period=values[name+'-period'];
-  if(!hour&&(period||minute!=='00')||hour&&!period){
-   const missing=group.querySelector('[data-clock-part="'+(!hour?'hour':'period')+'"]');
-   missing.setCustomValidity(!hour?'Choose an hour.':'Choose AM or PM.');
-   missing.reportValidity();
-   return null;
-  }
-  values[name]=hour?storedTime(hour,minute,period):'';
-  for(const part of ['hour','minute','period'])delete values[name+'-'+part];
+ for(const input of form.querySelectorAll('[data-time-required]')){
+  if(input.disabled||input.value)continue;
+  const button=input.parentElement.querySelector('[data-time-open]');
+  semesterError('Choose '+button.dataset.timeTitle.toLowerCase()+'.');
+  button.focus();
+  return null;
  }
- return values;
+ return Object.fromEntries(new FormData(form,submitter));
 }
 function label(name,input){return '<label class="'+(['notes','drillText','milestones','title'].includes(name)?'wide':'')+'">'+esc(names[name]||name[0].toUpperCase()+name.slice(1))+input+'</label>'}
 function field(k,v,opts=null,extra=''){
@@ -487,6 +545,10 @@ function open(title,body,onSubmit,footer='',autosave=null,submitLabel='Save'){
  const form=dialog.querySelector('form');
  form.querySelectorAll('[data-schedule]').forEach(syncScheduleEditor);
  form.addEventListener('click',e=>{
+  const time=e.target.closest('[data-time-open]');
+  if(time){openTimeWheel(time);return}
+  const create=e.target.closest('[data-save-inline-semester]');
+  if(create){saveInlineSemester(create.closest('[data-schedule]'),form);return}
   const toggle=e.target.closest('[data-weekday]');
   if(!toggle)return;
   toggle.setAttribute('aria-pressed',toggle.getAttribute('aria-pressed')!=='true');
@@ -501,8 +563,8 @@ function open(title,body,onSubmit,footer='',autosave=null,submitLabel='Save'){
    const row=e.target.closest('[data-slot]');
    row.querySelector('select').value=[...row.querySelectorAll('[data-schedule-time]')].some(input=>input.value.trim())?'Timed':'Untimed';
   }
-  if(e.target.name.startsWith(prefix+'Mode')&&e.target.value==='Untimed'){
-   for(const input of e.target.closest('[data-slot]').querySelectorAll('[data-schedule-time]'))input.value='';
+  if(e.target.name?.startsWith(prefix+'Mode')&&e.target.value==='Untimed'){
+   for(const control of e.target.closest('[data-slot]').querySelectorAll('[data-time-control]'))setTimeControl(control,'');
   }
   if(e.target.name===prefix+'Date'&&e.target.value){
    const active=[...box.querySelectorAll('[data-weekday][aria-pressed="true"]')];
@@ -515,22 +577,14 @@ function open(title,body,onSubmit,footer='',autosave=null,submitLabel='Save'){
   if(e.target.name===prefix+'Different'&&e.target.checked&&!box.dataset.customTimes){
    const shared=box.querySelector('[data-slot="Shared"]');
    for(const row of box.querySelectorAll('[data-slot]:not([data-slot="Shared"])')){
-    [...row.querySelectorAll('input,select')].forEach((el,i)=>el.value=shared.querySelectorAll('input,select')[i].value);
+    row.querySelector('select').value=shared.querySelector('select').value;
+    row.querySelectorAll('[data-time-control]').forEach((control,i)=>setTimeControl(control,shared.querySelectorAll('[data-schedule-time]')[i].value));
    }
   }
   if(e.target.name===prefix+'Different'&&e.target.checked)box.dataset.customTimes='true';
   syncScheduleEditor(box);
  });
  if(autosave)form.addEventListener('input',()=>autosave(Object.fromEntries(new FormData(form))));
- form.addEventListener('change',e=>{
-  const group=e.target.closest('[data-clock]');
-  if(!group)return;
-  for(const select of group.querySelectorAll('select'))select.setCustomValidity('');
-  if(e.target.dataset.clockPart==='hour'&&!e.target.value){
-   group.querySelector('[data-clock-part="minute"]').value='00';
-   group.querySelector('[data-clock-part="period"]').value='';
-  }
- });
  form.onsubmit=e=>{
   e.preventDefault();
   const values=formValues(form,e.submitter);
@@ -730,7 +784,7 @@ document.addEventListener('click',e=>{
   });
   r.scheduleHidden=true;save();
  }
- else if(act==='semesterEdit'){semesterEdit(r);return}
+ else if(act==='semesterEdit'){semesterEdit(r,['First Semester','Second Semester'].includes(value)?value:'');return}
  else if(act==='semesterCourse'&&r){entry('Course',null,{semester:r.id});return}
  else if(act==='classException'||act==='deleteClassOccurrence'){classOccurrenceAction(id,d,act==='deleteClassOccurrence');return}
  else if(act==='importEvents'){importEvents('',value);return}
@@ -872,6 +926,11 @@ document.addEventListener('change',async e=>{
  if(e.target.name==='scheduleType')calendarTypeFields();
  if(e.target.name==='theme'&&dialog.contains(e.target)){db.theme=e.target.value;applyTheme();save()}
  if(e.target.name?.match(/^area\d+$/))dialog.querySelector('[data-act=bodySpot][data-value="'+e.target.name.slice(4)+'"]').setAttribute('aria-pressed',e.target.checked);
+ if(e.target.id==='activeSemester'){
+  const next={...db,activeSemesterId:e.target.value};
+  if(save(next)){db=next;activeSemester=null;timetableDate=''}
+  render();
+ }
  if(e.target.id==='calendarFilter'){category=e.target.value;render()}
  if(e.target.id==='habitDate'&&e.target.value){selected=e.target.value;render()}
  if(e.target.id==='importFile'&&e.target.files[0]){
@@ -972,19 +1031,41 @@ function semesterError(message){
  dialog.querySelector('[data-dialog-status]').textContent=message;
  return false;
 }
-function semesterEdit(s){
- const locked=!!s&&s.date<today;
- const ended=!!s&&s.until<today;
- open(s?'Edit semester':'New semester','<div class="fields">'+field('title',s?.title,null,'required')+
-  field('date',s?.date||today,null,'required'+(locked?' readonly':''))+
-  field('until',s?.until,null,'required'+(ended?' readonly':''))+'</div>',v=>{
-   if(!v.title.trim()||v.until<v.date)return semesterError('Enter a name and an end date on or after the start date.');
-   if(s&&!ended&&v.until!==s.until&&v.until<today)return semesterError('The new end date must be today or later.');
-   if(semesters().some(r=>r.id!==s?.id&&scheduleTitle(r)===scheduleTitle(v)&&r.date===v.date))return semesterError('This semester already exists.');
-   const term=s||{id:uid(),kind:'Semester',category:'College'};
-   Object.assign(term,v,{title:v.title.trim()});
-   if(!s)db.rows.push(term);
-   activeSemester=term.id;timetableDate='';page='Productivity';section='Semesters';save();
+function semesterRange(s){
+ const opts={month:'short',day:'numeric',year:'numeric'};
+ return format(s.date,opts)+' – '+format(s.until,opts);
+}
+function semesterOptions(){
+ return [['','Select a semester'],...semesters().sort((a,b)=>a.date.localeCompare(b.date)).map(s=>[s.id,s.title+' · '+semesterRange(s)])];
+}
+function semesterSettings(){
+ const current=preferredSemester();
+ return card('Semester Settings','<div class="sections">'+button('+ First Semester','semesterEdit','First Semester','primary')+
+  button('+ Second Semester','semesterEdit','Second Semester','primary')+button('+ Add semester','semesterEdit')+'</div>'+
+  (semesters().length?'<label>Active semester<select id="activeSemester">'+editorOptions(semesterOptions(),current?.id||'')+'</select></label>':
+   '<p class="muted">Create a semester with your academic dates.</p>')+
+  semesters().sort((a,b)=>b.date.localeCompare(a.date)).map(s=>'<div class="row"><div><strong>'+esc(s.title)+'</strong><br><small>'+
+   esc(semesterRange(s))+'</small></div>'+button('Edit','semesterEdit',s.id)+'</div>').join(''));
+}
+function storeSemester(values,existing){
+ const title=values.title.trim();
+ if(!title||!validDate(values.date)||!validDate(values.until)||values.until<values.date){
+  semesterError('Enter a semester name and a valid start and end date.');return null;
+ }
+ if(semesters().some(r=>r.id!==existing?.id&&scheduleTitle(r)===scheduleTitle({title})&&r.date===values.date)){
+  semesterError('A semester with this name and start date already exists.');return null;
+ }
+ const term={...(existing||{id:uid(),kind:'Semester',category:'College'}),title,date:values.date,until:values.until};
+ const next={...db,rows:existing?rows().map(r=>r.id===term.id?term:r):[...rows(),term]};
+ if(!save(next))return null;
+ db=next;
+ return term;
+}
+function semesterEdit(s,preset=''){
+ open(s?'Edit semester':'New semester','<div class="fields">'+field('title',s?.title||preset,null,'required')+
+  field('date',s?.date||today,null,'required')+field('until',s?.until,null,'required')+'</div>',v=>{
+   if(!storeSemester(v,s))return false;
+   if(page!=='Productivity'||!['College','Semesters'].includes(section)){page='Productivity';section='College'}
  });
 }
 function breakEdit(s,id){
@@ -996,13 +1077,15 @@ function breakEdit(s,id){
  },existing?button('Remove break','breakRemove',s.id+'|'+id):'');
 }
 function preferredSemester(){
+ const chosen=semesters().find(s=>s.id===db.activeSemesterId);
+ if(chosen)return chosen;
  return semesters().sort((a,b)=>a.date.localeCompare(b.date)).find(s=>termState(s)==='Current')||
   semesters().sort((a,b)=>a.date.localeCompare(b.date)).find(s=>termState(s)==='Upcoming');
 }
 function semesterOverview(s){
  if(!s)return card('Semester Schedule','<p class="muted">Set your semester dates to start adding classes.</p><div class="sections">'+button('+ Set up semester','semesterEdit','','primary')+'</div>');
  return card('Semester Schedule','<strong>'+esc(s.title)+'</strong><p class="muted">'+esc(format(s.date,{month:'short',day:'numeric',year:'numeric'})+' – '+format(s.until,{month:'short',day:'numeric',year:'numeric'}))+'</p>'+
-  '<div class="sections">'+button('+ Add Class','classAdd',s.id,'primary')+button('Open Schedule','semesterSelect',s.id)+'</div>');
+  '<div class="sections">'+(termState(s)!=='Archived'?button('+ Add Class','classAdd',s.id,'primary')+button('Import Schedule','classImport',s.id):'')+button('Open Schedule','semesterSelect',s.id)+'</div>');
 }
 let timetableDate='';
 function weeklyTimetable(s){
@@ -1010,7 +1093,7 @@ function weeklyTimetable(s){
  const start=shift(anchor,-((dateAt(anchor).getDay()+6)%7)), end=shift(start,6);
  const dates=Array.from({length:7},(_,i)=>shift(start,i)).filter(d=>withinTerm(s,d));
  const classes=dates.map(d=>{
-  const meetings=calendarAt(d,r=>r.kind==='Class'&&get(r.course)?.semester===s.id);
+  const meetings=calendarAt(d,r=>r.kind==='Class'&&(get(r.course)?.semester===s.id||r.schedule?.semester===s.id));
   return '<section><div class="toolbar"><h3>'+esc(format(d,{weekday:'long',month:'short',day:'numeric'}))+'</h3>'+(meetings.length?button('Calendar','termCalendar',d):'')+'</div>'+list(meetings,d,onBreak(s,d)?'Semester break.':'No classes.')+'</section>';
  }).join('');
  return card('Weekly Timetable','<div class="toolbar"><strong>'+esc(format(start)+' – '+format(end))+'</strong><div class="actions">'+
@@ -1203,14 +1286,14 @@ function scheduleEditor(prefix,r,{single=false,term=null,optional=false}={}){
  const s=derivedSchedule(r,d,term);
  const cadenceOptions=[['Once','Selected days this week only'],['Weekly','Repeat every week'],['Biweekly','Repeat every other week']];
  if(s.cadence==='Legacy')cadenceOptions.push(['Legacy','Keep existing '+r.repeat.toLowerCase()+' recurrence']);
- const terms=[['','Select a semester'],...semesters().map(t=>[t.id,t.title])];
+ const terms=semesterOptions();
  const endOptions=[['Semester','End of semester'],['Date','Custom end date'],['Never','Never']];
  const dayButtons=dayOrder.map(i=>'<button type="button" class="chip" data-weekday="'+i+'" aria-label="'+weekdays[i]+'" aria-pressed="'+Object.hasOwn(s.days,i)+'">'+weekdays[i].slice(0,3)+'</button>').join('');
  function timeRow(key,title,slot){
   const mode=slot?.modeOfTime||(slot?.time?'Timed':'Untimed');
   return '<div class="event-time" data-slot="'+key+'">'+(title?'<strong>'+title+'</strong>':'')+
-   '<div data-timed>'+scheduleTime(prefix+'Start'+key,'Start time',slot?.time,'10:00 AM')+
-   scheduleTime(prefix+'End'+key,'End time',slot?.end,'11:00 AM')+'</div>'+
+   '<div data-timed>'+timeControl(prefix+'Start'+key,'Start time',slot?.time,{schedule:true})+
+   timeControl(prefix+'End'+key,'End time',slot?.end,{schedule:true})+'</div>'+
    '<label class="time-setting">Time setting<select name="'+prefix+'Mode'+key+'">'+editorOptions([['Timed','Timed'],['Untimed','Untimed'],['AllDay','All day']],mode)+'</select></label></div>';
  }
  const firstSlot=Object.values(s.days)[0]||{};
@@ -1224,14 +1307,14 @@ function scheduleEditor(prefix,r,{single=false,term=null,optional=false}={}){
   (single?'':scheduleRadios(prefix+'Cadence','Repeat',cadenceOptions,s.cadence)+
   '<div data-cutoff>'+scheduleRadios(prefix+'EndType','Stop repeating',endOptions,s.endType)+
   '<label data-end-date>End date<input type="date" name="'+prefix+'Until" value="'+esc(s.until||'')+'"></label>'+
-  '<label data-end-semester>Semester<select name="'+prefix+'Semester">'+editorOptions(terms,s.semester||preferredSemester()?.id)+'</select></label></div>')+'</fieldset>';
+  '<div data-end-semester><label>Semester<select data-semester-choice name="'+prefix+'Semester">'+editorOptions(terms,s.semester||preferredSemester()?.id)+'</select></label><p data-semester-end class="muted" role="status"></p>'+
+  '<details data-semester-create><summary>Create a semester</summary><label>Semester name<input data-term-name placeholder="First Semester"></label>'+
+  '<label>Start date<input type="date" data-term-start></label><label>End date<input type="date" data-term-end></label>'+
+  '<button type="button" data-save-inline-semester>Save semester</button><p data-inline-semester-status role="status"></p></details></div></div>')+'</fieldset>';
 }
 function scheduleRadios(name,heading,options,selected){
  return '<fieldset class="schedule-radio"><legend>'+heading+'</legend>'+options.map(([value,text])=>
   '<label><input type="radio" name="'+name+'" value="'+value+'" '+(value===selected?'checked':'')+'>'+text+'</label>').join('')+'</fieldset>';
-}
-function scheduleTime(name,label,value,placeholder){
- return '<label>'+label+'<input data-schedule-time name="'+name+'" value="'+esc(displayTime(value))+'" placeholder="'+placeholder+'" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>';
 }
 function editorOptions(options,selected){
  return options.map(([v,title])=>'<option value="'+esc(v)+'"'+(v===selected?' selected':'')+'>'+esc(title)+'</option>').join('');
@@ -1245,7 +1328,13 @@ function syncScheduleEditor(box){
  if(cutoff){
   cutoff.hidden=cadence==='Once'||cadence==='Legacy';
   box.querySelector('[data-end-date]').hidden=checked('EndType')!=='Date';
-  box.querySelector('[data-end-semester]').hidden=checked('EndType')!=='Semester';
+  const semester=box.querySelector('[data-end-semester]');
+  semester.hidden=checked('EndType')!=='Semester';
+  const choice=semester.querySelector('select');
+  choice.closest('label').hidden=!semesters().length;
+  const chosen=get(choice.value);
+  semester.querySelector('[data-semester-end]').textContent=chosen?'Repeats through '+format(chosen.until,{month:'long',day:'numeric',year:'numeric'}):'';
+  if(!semesters().length&&!semester.hidden&&!cutoff.hidden)semester.querySelector('details').open=true;
   box.querySelector('[data-weekdays]').hidden=cadence==='Legacy';
   control('Different').closest('label').hidden=cadence==='Legacy';
  }
@@ -1256,9 +1345,27 @@ function syncScheduleEditor(box){
   const mode=control('Mode'+slot).value;
   for(const input of timed.querySelectorAll('input')){
    input.disabled=row.hidden||mode==='AllDay';
+   input.parentElement.querySelector('[data-time-open]').disabled=input.disabled;
   }
-  timed.hidden=mode==='AllDay';
+
  }
+}
+function saveInlineSemester(box,form){
+ const term=storeSemester({title:box.querySelector('[data-term-name]').value,date:box.querySelector('[data-term-start]').value,until:box.querySelector('[data-term-end]').value});
+ const message=box.querySelector('[data-inline-semester-status]');
+ const status=dialog.querySelector('[data-dialog-status]');
+ if(!term){message.textContent=status.textContent;status.textContent='';return}
+ status.textContent='';
+ for(const editor of form.querySelectorAll('[data-schedule]')){
+  const choice=editor.querySelector('[data-semester-choice]');
+  if(!choice)continue;
+  choice.innerHTML=editorOptions(semesterOptions(),editor===box?term.id:choice.value);
+  syncScheduleEditor(editor);
+ }
+ for(const input of box.querySelectorAll('[data-term-name],[data-term-start],[data-term-end]'))input.value='';
+ message.textContent='';
+ box.querySelector('[data-semester-create]').open=false;
+ box.querySelector('[data-semester-choice]').focus();
 }
 function readSchedule(prefix,v,prior={},single=false){
  const box=dialog.querySelector('[data-schedule="'+prefix+'"]'), date=v[prefix+'Date'];
