@@ -1,4 +1,4 @@
-const {day,dateAt,shift,occurs,score,pct,overlaps,drills,reconcile,balance}=Core;
+const {day,dateAt,shift,occurs,score,pct,overlaps,drills,balance}=Core;
 const key='lifeos-v1';
 const blank=()=>({rows:[],quickDraft:{notes:'',category:'General'},dismissedHabits:[],theme:'light',weighted:false,showScore:true,anchor:{amount:0,ids:[]},quoteOffset:0,favorites:[],quoteEdits:{},quoteHidden:[],quoteAdded:[],dashboard:['Calendar','Checklist','Quick Note','Journal'],hidden:[]});
 let db;
@@ -96,25 +96,23 @@ function schedulePicker(existing=null,scope=''){
 }
 const scheduleTitle=r=>r.title.trim().replace(/\s+/g,' ').toLowerCase();
 function scheduleKey(r){
- return JSON.stringify([r.kind,r.kind==='Team event'?r.type||'Practice':'',r.category,scheduleTitle(r),r.time||'',r.end||'',r.course||'',r.project||'']);
+ return JSON.stringify([r.kind,r.kind==='Team event'?r.type||'Practice':'',r.category,scheduleTitle(r),r.time||'',r.end||'',r.modeOfTime==='AllDay'?'AllDay':'',r.course||'',r.project||'']);
 }
-function duplicateSchedule(r){
- const key=scheduleKey(r);
+function duplicateSchedule(r,others=rows()){
+ const same=(a,b)=>scheduleKey(a)===scheduleKey(b)||a.kind==='Class'&&b.kind==='Class'&&
+  scheduleTitle(a)===scheduleTitle(b)&&(!a.course||!b.course||a.course===b.course)&&a.time===b.time&&a.end===b.end&&a.modeOfTime===b.modeOfTime;
  if(r.kind==='Class'){
-  const last=r.repeat&&r.until?r.until:r.date;
-  for(let d=r.date;d<=last;d=shift(d,1)){
-   if(occurs(r,d)&&semesterClasses(d,true).some(c=>sameClassSlot(r,c)))return true;
+  for(const term of semesters()){
+   const first=r.date>term.date?r.date:term.date;
+   const last=[term.until,scheduleEnd(r)].filter(Boolean).sort()[0];
+   for(let d=first;d<=last;d=shift(d,1)){
+    const a=occurrenceAt(r,d);
+    if(a&&semesterClasses(d,true).some(c=>sameClassSlot(a,c)))return true;
+   }
   }
  }
- return rows().some(other=>{
-  if(other.id===r.id||!other.date||!calendarKinds.has(other.kind)||other.canceled||scheduleKey(other)!==key)return false;
-  if(occurs(other,r.date)||occurs(r,other.date))return true;
-  if(!r.repeat||!other.repeat||!r.until||!other.until)return false;
-  const first=r.date>other.date?r.date:other.date;
-  const last=r.until<other.until?r.until:other.until;
-  for(let d=first;d<=last;d=shift(d,1))if(occurs(r,d)&&occurs(other,d))return true;
-  return false;
- });
+ return others.some(other=>other.id!==r.id&&calendarKinds.has(other.kind)&&!other.canceled&&
+  scheduleTitle(other)===scheduleTitle(r)&&other.kind===r.kind&&other.category===r.category&&scheduleMatch(r,other,same));
 }
 function uniqueDailySchedule(items,d){
  const unique=new Map();
@@ -130,7 +128,7 @@ function uniqueDailySchedule(items,d){
 function classifyLegacySchedule(items){
  let changed=false;
  for(const r of items){
-  if(r.kind!=='Event'||r.explicitScheduleType)continue;
+  if(r.kind!=='Event'||r.explicitScheduleType||r.schedule)continue;
   const title=scheduleTitle(r);
   let kind,type;
   const uncategorized=r.category==='Personal'||r.category==='General'||!r.category;
@@ -163,8 +161,9 @@ function isHabitAt(r,d){
  if(r.weekdays)return r.weekdays.toLowerCase().split(/[\s,]+/).some(w=>format(d,{weekday:'short'}).toLowerCase()===w.slice(0,3));
  return r.repeat==='Weekly'?dateAt(d).getDay()===dateAt(r.date).getDay():r.repeat==='Monthly'?dateAt(d).getDate()===dateAt(r.date).getDate():r.repeat==='Yearly'?d.slice(5)===r.date.slice(5):true;
 }
-const calendarAt=(d,filter=()=>true)=>scheduledRows(d).filter(filter).sort((a,b)=>(a.time||'99').localeCompare(b.time||'99'));
-const dailyAt=d=>[...uniqueDailySchedule(calendarAt(d),d),...rows().filter(r=>r.kind==='Habit'?isHabitAt(r,d):r.kind==='Journal'&&r.date===d)];
+const timeOrder=r=>r.modeOfTime==='AllDay'?'00':r.time||'99';
+const calendarAt=(d,filter=()=>true)=>scheduledRows(d).filter(filter).sort((a,b)=>timeOrder(a).localeCompare(timeOrder(b)));
+const dailyAt=d=>[...calendarAt(d).filter(r=>!r.canceled),...rows().filter(r=>r.kind==='Habit'?isHabitAt(r,d):r.kind==='Journal'&&r.date===d)];
 const scoreAt=d=>score(dailyAt(d),d,db.weighted);
 const doneOn=(r,d)=>r.done?.[d]||(r.kind==='Journal'&&r.eligible&&r.notes?.trim());
 const badge=(c)=>'<i class="dot" style="--color:'+colors[c]+'" aria-hidden="true"></i>';
@@ -188,7 +187,7 @@ function details(r,d){
  if(r.kind==='Habit'){if(r.target)x.push((r.logs?.[d]||0)+' / '+r.target+' '+(r.units||''));let streak=0;for(let n=0;n<366;n++){const at=shift(d,-n);if(at<r.date)break;if(!isHabitAt(r,at))continue;if(!r.done?.[at]){if(n===0)continue;break}streak++}x.push(streak+' day streak')}
  if(r.kind==='Project'){const tasks=rows().filter(t=>t.kind==='Project task'&&t.project===r.id);x.push(r.status,tasks.filter(t=>Object.values(t.done||{}).some(Boolean)).length+'/'+tasks.length+' tasks')}
  if(r.kind==='Note'||r.kind==='Journal')x.push((r.notes||'').slice(0,130));
- return [r.kind==='Team event'?r.type||'Practice':r.kind,[displayTime(r.time),displayTime(r.end)].filter(Boolean).join(' – '),r.date&&r.date!==d?format(r.date):'',r.priority==='High'?'High priority':'',r.canceled?'Canceled':'',...x].filter(Boolean).join(' · ');
+ return [r.kind==='Team event'?r.type||'Practice':r.kind,r.modeOfTime==='AllDay'?'All day':[displayTime(r.time),displayTime(r.end)].filter(Boolean).join(' – '),r.date&&r.date!==d?format(r.date):'',r.priority==='High'?'High priority':'',r.canceled?'Canceled':'',...x].filter(Boolean).join(' · ');
 }
 function list(items,d,empty='Nothing here yet.'){
  return items.length?items.map(r=>{const on=d||r.date||today;const token=r.id+'|'+on;const checked=doneOn(r,on);return '<div class="row"><div>'+badge(r.category)+' <strong class="'+(checked?'done':'')+'">'+esc(r.title)+'</strong><br><small>'+esc(details(r,d))+'</small></div><div class="actions">'+(checkable.has(r.kind)&&!r.canceled&&r.kind!=='Recovery routine'?'<button type="button" class="entry-check" aria-label="'+(checked?'Mark incomplete':'Complete')+' '+esc(r.title)+'" aria-pressed="'+!!checked+'" data-act="toggle" data-value="'+esc(token)+'">'+(checked?'✓':'○')+'</button>':'')+
@@ -198,7 +197,7 @@ function list(items,d,empty='Nothing here yet.'){
  (r.kind.includes('template')&&r.kind!=='Recovery template'?button('Use','template',r.id):'')+
  ((r.kind==='Workout'||r.kind==='Lift')&&!r.canceled?button('Log','run',token):'')+
  (r.kind==='Song'&&!r.canceled?button(r.status==='Released'?'Reverse':'Release','release',r.id):'')+
- (r.meeting?button('Edit meeting','classException',token):button('Edit','edit',r.id))+'</div></div>'}).join(''):'<p class="empty">'+empty+'</p>';
+ (r.meeting?button('Edit meeting','classException',token):button('Edit','edit',token))+'</div></div>'}).join(''):'<p class="empty">'+empty+'</p>';
 }
 function calendar(filter=()=>true,mode=view,kind=''){
  const c=dateAt(cursor), year=c.getFullYear(), month=c.getMonth();
@@ -209,7 +208,7 @@ function calendar(filter=()=>true,mode=view,kind=''){
  if(mode==='Month') body='<div class="calendar">'+weekday.map(w=>'<small>'+w+'</small>').join('')+'<span></span>'.repeat(dateAt(first).getDay())+Array.from({length},(_,i)=>cell(shift(first,i))).join('')+'</div>';
  if(mode==='Week'){const start=shift(cursor,-c.getDay());body='<div class="calendar">'+weekday.map(w=>'<small>'+w+'</small>').join('')+Array.from({length:7},(_,i)=>cell(shift(start,i))).join('')+'</div>'}
  if(mode==='Year')body='<div class="sections">'+Array.from({length:12},(_,m)=>button(format(day(new Date(year,m,1)),{month:'short'}),'month',day(new Date(year,m,1)))).join('')+'</div>';
- return '<div class="toolbar"><h3>'+esc(mode==='Year'?year:format(cursor,mode==='Day'?{month:'long',day:'numeric',year:'numeric'}:{month:'long',year:'numeric'}))+'</h3><div class="actions">'+button('‹','move','-1')+button('Today','date',today)+button('›','move','1')+'</div></div>'+body+'<div class="row"><strong>'+esc(format(selected,{weekday:'long',month:'short',day:'numeric'}))+'</strong>'+(kind==='Team event'?button('+ Add','add',kind):button('+ Add','schedulePicker',kind))+'</div>'+list(calendarAt(selected,filter),selected,'Nothing scheduled for this date.');
+ return '<div class="toolbar"><h3>'+esc(mode==='Year'?year:format(cursor,mode==='Day'?{month:'long',day:'numeric',year:'numeric'}:{month:'long',year:'numeric'}))+'</h3><div class="actions">'+button('‹','move','-1')+button('Today','date',today)+button('›','move','1')+'</div></div>'+body+'<div class="row calendar-day-actions"><strong>'+esc(format(selected,{weekday:'long',month:'short',day:'numeric'}))+'</strong><div class="actions">'+(kind&&kind!=='college'?button('+ Add','add',kind):button('+ Add','schedulePicker',kind))+button('Import events','importEvents',kind)+'</div></div>'+list(calendarAt(selected,filter),selected,'Nothing scheduled for this date.');
 }
 const epoch='2026-01-01';
 const initialQuotes=QUOTES.map((text,i)=>({id:'q'+i,text}));
@@ -348,7 +347,12 @@ function subpage(){
  if(section==='Quotes')return top+card('Quote collection',button('+ Add quote','quote')+'<form id="search"><div class="row"><input name="query" value="'+esc(query)+'" aria-label="Search quotes" placeholder="Search quotes"><button>Search</button></div></form>'+collection().filter(q=>q.text.toLowerCase().includes(query.toLowerCase())).sort((a,b)=>Number(db.favorites.includes(b.id))-Number(db.favorites.includes(a.id))).map(q=>'<div class="row"><span>'+esc(q.text)+'</span><div class="actions">'+button(db.favorites.includes(q.id)?'♥':'♡','favorite',q.id)+button('Edit','quote',q.id)+'</div></div>').join(''));
  const items=filtered(), kinds=group[section];
  const controls='<div class="toolbar"><div class="actions">'+kinds.map(k=>button('+ '+k,'add',k,'primary')).join('')+'</div><form id="search"><div class="actions"><input name="query" value="'+esc(query)+'" aria-label="Search entries" placeholder="Search"><button>Search</button></div></form></div>';
- if(section==='Team Schedule'||section==='College Schedule')return top+card(section,'<div class="sections">'+button('Month','view','Month')+button('Week','view','Week')+'</div>'+calendar(r=>kinds.includes(r.kind),view==='Week'?'Week':'Month',section==='College Schedule'?'college':kinds[0]));
+ if(section==='Team Schedule'||section==='College Schedule')return top+card(section,'<div class="sections">'+button('Month','view','Month')+button('Week','view','Week')+'</div>'+calendar(r=>kinds.includes(r.kind)||(['Event','Task'].includes(r.kind)&&r.category===(section==='College Schedule'?'College':'Basketball')||section==='College Schedule'&&r.kind==='Study'),view==='Week'?'Week':'Month',section==='College Schedule'?'college':kinds[0]));
+ const scheduleKind={'Personal Workouts':'Workout','Weight Room':'Lift','Study Planner':'Study','Business & Work':'Work shift',Recovery:'Recovery routine'}[section];
+ const scheduleKinds=section==='Business & Work'?['Work shift','Project task']:[scheduleKind];
+ const categorySchedule=scheduleKind?card(section==='Business & Work'?'Work schedule':'Schedule',
+  '<div class="sections">'+button('Month','view','Month')+button('Week','view','Week')+'</div>'+
+  calendar(r=>(scheduleKinds.includes(r.kind)||section==='Business & Work'&&r.category==='Business'&&['Task','Event'].includes(r.kind))&&(!query||r.title.toLowerCase().includes(query.toLowerCase())),view==='Week'?'Week':'Month',scheduleKind)):'';
  if(section==='Music'){
   const released=items.filter(r=>r.status==='Released').sort((a,b)=>Number(b.streams||0)-Number(a.streams||0));
   return top+controls+'<div class="grid">'+card('Finished and unreleased',list(items.filter(r=>r.status==='Unreleased')))+card('Released',metric('Combined streams',released.reduce((n,r)=>n+Number(r.streams||0),0).toLocaleString())+list(released))+'</div><div class="sections">'+button('Music Notes','section','Music Notes')+'</div>';
@@ -364,8 +368,8 @@ function subpage(){
   return top+controls+'<div class="stack" style="margin-top:14px">'+card('Courses',metric('Credit-weighted GPA estimate',credits?(gpa/credits).toFixed(2):'—'))+cards.join('')+'</div>';
  }
  if(section==='Habits')return top+habitPage(items,controls);
- if(section==='Recovery')return top+recoveryPage(items);
- return top+controls+'<div class="stack" style="margin-top:14px">'+metrics(items)+(section==='Private Journal'?card('Today’s reflection','<p>'+esc(promptFor(today))+'</p><div class="sections">'+button('Write today','journal')+'</div>'):'')+card(esc(section),list(items))+'</div>';
+ if(section==='Recovery')return top+categorySchedule+recoveryPage(items);
+ return top+controls+'<div class="stack" style="margin-top:14px">'+categorySchedule+metrics(items)+(section==='Private Journal'?card('Today’s reflection','<p>'+esc(promptFor(today))+'</p><div class="sections">'+button('Write today','journal')+'</div>'):'')+card(esc(section),list(items))+'</div>';
 }
 function applyTheme(){
  const palette={light:'#f5f7f4',dark:'#202322',ocean:'#8cacc7'};
@@ -410,6 +414,7 @@ function clockField(name,value,required,heading=''){
 function formValues(form,submitter){
  const values=Object.fromEntries(new FormData(form,submitter));
  for(const group of form.querySelectorAll('[data-clock]')){
+  if(group.querySelector('select').disabled)continue;
   const name=group.dataset.clock;
   const hour=values[name+'-hour'], minute=values[name+'-minute'], period=values[name+'-period'];
   if(!hour&&(period||minute!=='00')||hour&&!period){
@@ -435,7 +440,37 @@ function field(k,v,opts=null,extra=''){
 function open(title,body,onSubmit,footer='',autosave=null,submitLabel='Save'){
  dialog.innerHTML='<form><div class="toolbar"><h2>'+esc(title)+'</h2>'+button('Close','close')+'</div>'+body+'<div data-dialog-status role="status"></div><div class="toolbar">'+footer+'<button class="primary">'+submitLabel+'</button></div></form>';
  if(!dialog.open)dialog.showModal();
+ dialog.scrollTop=0;
  const form=dialog.querySelector('form');
+ form.querySelectorAll('[data-schedule]').forEach(syncScheduleEditor);
+ form.addEventListener('click',e=>{
+  const toggle=e.target.closest('[data-weekday]');
+  if(!toggle)return;
+  toggle.setAttribute('aria-pressed',toggle.getAttribute('aria-pressed')!=='true');
+  const box=toggle.closest('[data-schedule]');box.dataset.customDays='true';
+  syncScheduleEditor(box);
+ });
+ form.addEventListener('change',e=>{
+  const box=e.target.closest('[data-schedule]');
+  if(!box)return;
+  const prefix=box.dataset.schedule;
+  if(e.target.name===prefix+'Date'&&e.target.value){
+   const active=[...box.querySelectorAll('[data-weekday][aria-pressed="true"]')];
+   if(!box.dataset.customDays&&active.length===1&&Number(active[0].dataset.weekday)===weekdayNumber(box.dataset.lastDate||e.target.defaultValue||e.target.value)){
+    active[0].setAttribute('aria-pressed','false');
+    box.querySelector('[data-weekday="'+weekdayNumber(e.target.value)+'"]').setAttribute('aria-pressed','true');
+   }
+   box.dataset.lastDate=e.target.value;
+  }
+  if(e.target.name===prefix+'Different'&&e.target.checked&&!box.dataset.customTimes){
+   const shared=box.querySelector('[data-slot="Shared"]');
+   for(const row of box.querySelectorAll('[data-slot]:not([data-slot="Shared"])')){
+    [...row.querySelectorAll('select')].forEach((el,i)=>el.value=shared.querySelectorAll('select')[i].value);
+   }
+  }
+  if(e.target.name===prefix+'Different'&&e.target.checked)box.dataset.customTimes='true';
+  syncScheduleEditor(box);
+ });
  if(autosave)form.addEventListener('input',()=>autosave(Object.fromEntries(new FormData(form))));
  form.addEventListener('change',e=>{
   const group=e.target.closest('[data-clock]');
@@ -453,7 +488,7 @@ function open(title,body,onSubmit,footer='',autosave=null,submitLabel='Save'){
   dialog.close();render();
  };
 }
-function entry(kind,existing=null,prefill={}){
+function entry(kind,existing=null,prefill={},edit=null){
  if(!def[kind])return;
  const [defaultCategory,fieldString]=def[kind], fields=fieldString.split(' ');
  if(kind==='Note'&&(existing?.category==='College'||section==='College Notes'))fields.push('course');
@@ -463,12 +498,21 @@ function entry(kind,existing=null,prefill={}){
  if(existing?.end&&!fields.includes('end')&&calendarKinds.has(kind))fields.push('end');
  const c=section==='Basketball Notes'||section==='Basketball Goals'?'Basketball':section.endsWith(' Notes')?section.split(' ')[0]:defaultCategory;
  const r={date:selected,category:c,priority:'Normal',eligible:['Task','Assignment','Workout','Lift','Habit'].includes(kind),home:true,status:kind==='Song'?'Unreleased':'Active',mode:'Solo',...existing,...prefill};
+ const isScheduled=calendarKinds.has(kind);
+ const editorRow=edit?.scope==='one'?{...r,...occurrenceAt(existing,edit.date),date:edit.date,schedule:null,repeat:'',until:''}:
+  edit?.scope==='future'?{...r,date:edit.date,schedule:futureRule(r,edit.date)}:r;
  const titleField=autoTitle.has(kind)?'':field('title',r.title,null,'required');
  const fixedCategory=!['Task','Event','Goal','Note'].includes(kind);
  const requiredDate=fields.includes('date')&&(prefill.requireScheduleDate||!['Song','Goal','Project task'].includes(kind));
  let entryId=existing?.id||prefill.id||uid();
  const priorRoutineWithoutSteps=()=>existing?.kind==='Recovery routine'&&!drills(existing.drillText||'').length;
  function record(values,quiet=false){
+  if(isScheduled){
+   const dates=readSchedule('event',values,editorRow,edit?.scope==='one');
+   if(!dates)return false;
+   for(const k of Object.keys(values))if(k.startsWith('event'))delete values[k];
+   Object.assign(values,dates);
+  }
   for(const k of ['eligible','home','canceled','disabled'])if(fields.includes(k))values[k]=values[k]==='on';
   if(kind==='Recovery'){
    values.areas=Wellness.regions.filter((_,i)=>values['area'+i]).map(([name])=>name);
@@ -478,8 +522,8 @@ function entry(kind,existing=null,prefill={}){
    if(kind.startsWith('Recovery ')&&!drills(values.drillText||'').length&&!priorRoutineWithoutSteps()){toast('Add at least one routine step.');return false}
    if(kind==='Recovery'&&[values.soreness,values.energy,values.fatigue].some(v=>!Number.isInteger(Number(v))||Number(v)<1||Number(v)>10)){toast('Choose a whole-number rating from 1 to 10.');return false}
    if(values.time&&values.end&&values.end<=values.time){toast('End time must be after start time.');return false}
-   if(values.repeat&&kind!=='Habit'&&(!values.until||values.until<values.date)){toast('Choose an end date for the recurring series.');return false}
-   if(values.repeat&&kind!=='Habit'&&values.until>shift(values.date,3660)){toast('Choose an end date within 10 years.');return false}
+   if(!isScheduled&&values.repeat&&kind!=='Habit'&&(!values.until||values.until<values.date)){toast('Choose an end date for the recurring series.');return false}
+   if(!isScheduled&&values.repeat&&kind!=='Habit'&&values.until>shift(values.date,3660)){toast('Choose an end date within 10 years.');return false}
    if(values.until&&values.until<values.date){toast('End date must be on or after the start date.');return false}
    for(const [m,a] of [['makes','attempts'],['fgM','fgA'],['threeM','threeA'],['ftM','ftA']])if(Number(values[m])>Number(values[a]||0)){toast('Makes cannot exceed attempts.');return false}
   }
@@ -489,15 +533,30 @@ function entry(kind,existing=null,prefill={}){
   if(kind==='Course'&&existing?.meetings?.length)a.semester=existing.semester;
   if(kind==='Course'&&prefill.semester)a.semester=prefill.semester;
   if(prefill.requireScheduleDate)a.explicitScheduleType=true;
-  if(!quiet&&a.date&&calendarKinds.has(kind)&&!a.canceled&&
-     (!prior||prior.canceled||a.date!==prior.date||a.repeat!==prior.repeat||a.until!==prior.until||scheduleKey(a)!==scheduleKey(prior))&&duplicateSchedule(a)){
-   dialog.querySelector('[data-dialog-status]').textContent='This event is already on your schedule. Edit the existing entry instead.';return false;
+  let retained=null;
+  if(edit?.scope==='future'&&a.date<edit.date)return semesterError('Choose a start date on or after this occurrence.');
+  if(edit&&edit.scope!=='all'){
+   retained=remainingSeries(prior,edit.date,edit.scope);
+   const history=historyRange(prior,at=>edit.scope==='one'?at===edit.date:at>=edit.date);
+   for(const key of historyFields){delete a[key];if(history[key])a[key]=history[key]}
+   if(retained)a.id=uid();
+   if(edit.scope==='one'){a.parentSeries=prior.id;a.originalOccurrence=edit.date}
+   if(edit.scope==='future'&&retained){
+    delete a.parentSeries;delete a.originalOccurrence;
+   }
   }
-  if(prior?.date&&a.date&&prior.date!==a.date&&!prior.repeat&&!a.repeat){
+  const comparison=edit&&edit.scope!=='all'?[...rows().filter(x=>x.id!==prior.id),...(retained?[retained]:[])]:rows();
+  const scheduleChanged=!prior||prior.canceled||a.date!==prior.date||a.repeat!==prior.repeat||a.until!==prior.until||
+   scheduleKey(a)!==scheduleKey(prior)||JSON.stringify(a.schedule)!==JSON.stringify(prior.schedule);
+  if(!quiet&&a.date&&calendarKinds.has(kind)&&!a.canceled&&scheduleChanged&&duplicateSchedule(a,comparison)){
+   return semesterError('This event is already on your schedule. Edit the existing entry instead.');
+  }
+  const originalDate=edit?.scope==='one'?edit.date:prior?.date;
+  if(originalDate&&a.date&&originalDate!==a.date&&(edit?.scope==='one'||(!repeats(prior)&&!repeats(a)))){
    for(const key of ['done','sessions','recoveryChecks']){
-    if(!Object.hasOwn(a[key]||{},prior.date))continue;
-    a[key]={...a[key],[a.date]:a[key][prior.date]};
-    delete a[key][prior.date];
+    if(!Object.hasOwn(a[key]||{},originalDate))continue;
+    a[key]={...a[key],[a.date]:a[key][originalDate]};
+    delete a[key][originalDate];
    }
   }
   if(kind==='Recovery routine'&&prior?.drillText!==a.drillText&&a.recoveryChecks){
@@ -506,22 +565,42 @@ function entry(kind,existing=null,prefill={}){
   }
   if(kind==='Habit'){const paused=a.disabled;a.disabled=!!prior?.disabled;setHabitPaused(a,paused)}
   if(kind==='Journal')a.done={[a.date]:!!a.notes?.trim()};
-  if(kind==='Song'&&prior?.status==='Released'&&a.status==='Unreleased'&&a.date<=today)a.date='';
-  if(!quiet&&blockers.has(kind)&&a.date&&a.time&&a.end&&!a.canceled){
-   let collision;
-   const last=a.repeat&&a.until?a.until:a.date;
-   for(let d=a.date;d<=last&&!collision;d=shift(d,1)){
-    if(occurs(a,d))collision=calendarAt(d,b=>blockers.has(b.kind)&&b.id!==a.id).find(b=>overlaps(a,b));
+  if(kind==='Song'&&prior?.status==='Released'&&a.status==='Unreleased'&&a.date<=today){a.date='';a.schedule=null;}
+  if(!quiet&&blockers.has(kind)&&a.date&&!a.canceled&&(a.time&&a.end||Object.values(a.schedule?.days||{}).some(s=>s.time&&s.end))){
+   let collision=comparison.find(b=>blockers.has(b.kind)&&b.id!==a.id&&scheduleMatch(a,b,overlaps));
+   if(!collision){
+    for(const term of semesters()){
+     const limit=[term.until,scheduleEnd(a)].filter(Boolean).sort()[0];
+     for(let d=a.date>term.date?a.date:term.date;d<=limit&&!collision;d=shift(d,1)){
+      const occurrence=occurrenceAt(a,d);
+      if(occurrence)collision=semesterClasses(d).find(b=>overlaps(occurrence,b));
+     }
+     if(collision)break;
+    }
    }
    if(collision&&!confirm('Overlaps with '+collision.title+'. Save anyway?'))return false;
   }
   if(!quiet&&kind==='Shooting'&&!prior&&rows().some(x=>x.kind===kind&&x.date===a.date&&x.shot===a.shot&&Number(x.makes)===Number(a.makes)&&Number(x.attempts)===Number(a.attempts))&&!confirm('An identical shooting log exists. Save another?'))return false;
-  if(prior)db.rows=db.rows.map(x=>x.id===entryId?a:x);else db.rows.push(a);
-  reconcile(rows().filter(r=>!r.canceled),today);save();if(!quiet)toast('Saved');return true;
+  const next={...db,rows:prior?rows().flatMap(x=>{
+   if(x.id===entryId)return retained?[retained,a]:[a];
+   if(x.parentSeries!==entryId)return [x];
+   if(edit?.scope==='future'&&x.originalOccurrence>=edit.date)return [{...x,parentSeries:a.id}];
+   if(edit?.scope==='all'){
+    const updates=Object.fromEntries(['title','category','type','notes','priority','eligible','canceled'].filter(k=>
+     prior[k]!==a[k]&&prior[k]===x[k]).map(k=>[k,a[k]]));
+    return [{...x,...updates}];
+   }
+   return [x];
+  }):[...rows(),a]};
+  reconcile(next.rows.filter(r=>!r.canceled),today);
+  if(!save(next))return false;
+  db=next;if(!quiet)toast('Saved');return true;
  }
  const body=(kind.startsWith('Recovery ')?recoverySafety:'')+(kind==='Journal'?'<p class="muted">'+esc(promptFor(r.date||today))+'</p>':'')+'<div class="fields">'+titleField+
  (fixedCategory?'':field('category',r.category,kind==='Note'?['General','Basketball','Music','Business','College']:option.category))+
+ (isScheduled?scheduleEditor('event',editorRow,{single:edit?.scope==='one',optional:!requiredDate}):'')+
  fields.map(k=>{
+   if(isScheduled&&scheduleFields.has(k))return '';
    if(k==='semester'&&(existing?.meetings?.length||prefill.semester))return '';
    if(k==='semester')return field(k,r[k],[['','No semester'],...semesters().map(t=>[t.id,t.title])]);
    if(k==='areas')return bodyMap(r.areas);
@@ -530,7 +609,7 @@ function entry(kind,existing=null,prefill={}){
    const opts=k==='course'||k==='project'?[['','None'],...rows().filter(x=>x.kind===(k==='course'?'Course':'Project')).map(x=>[x.id,x.title])]:k==='status'?(kind==='Song'?['Unreleased','Released']:['Active','Completed']):option[k];
    return (kind.startsWith('Recovery ')&&k==='drillText'?field(k,r[k],null,'placeholder="Exercise — duration — instructions" aria-label="Routine steps"'+(priorRoutineWithoutSteps()?'':' required')+''):field(k,r[k],opts,(k==='date'&&kind==='Journal'&&existing?'readonly ':'')+(k==='date'&&requiredDate||['amount','shot','makes','attempts','bedtime','wake'].includes(k)?'required ':'')+(num.has(k)&&k!=='value'?'min="0" ':'')));
  }).join('')+'</div>';
- open((existing?'Edit ':'Add ')+kind.toLowerCase(),body,record,existing?button('Delete','delete',existing.id)+(kind==='Event'?button('Change event type','scheduleReclassify',existing.id):''):'',['Journal','Note'].includes(kind)?values=>{if(values.notes?.trim()&&(kind==='Journal'||values.title?.trim()))record(values,true)}:null);
+ open((existing?'Edit ':'Add ')+kind.toLowerCase(),body,record,existing?button('Delete','delete',existing.id+'|'+(edit?.date||selected))+(kind==='Event'&&(!edit||edit.scope==='all')?button('Change event type','scheduleReclassify',existing.id):''):'',['Journal','Note'].includes(kind)?values=>{if(values.notes?.trim()&&(kind==='Journal'||values.title?.trim()))record(values,true)}:null);
 }
 function settings(){
  open('Settings','<div class="fields">'+field('theme',db.theme,[['light','Light Mode'],['dark','Dark Mode'],['ocean','Blue Mode']])+field('journalTime',db.journalTime)+
@@ -573,8 +652,12 @@ document.addEventListener('click',e=>{
  else if(act==='semesterSelect'){activeSemester=value;timetableDate='';page='Productivity';section='Semesters';window.scrollTo(0,0)}
  else if(act==='termWeek')timetableDate=value;
  else if(act==='termCalendar'){selected=cursor=value;page='Calendar';section='';view='Month';category='All';window.scrollTo(0,0)}
- else if(act==='classAdd'&&r){classForm(r);return}
- else if(act==='classEdit'&&r){classForm(get(r.semester),r);return}
+ else if(act==='classAdd'&&r){classScheduleForm(r);return}
+ else if(act==='classPatternAdd'&&r){addMeetingPattern(r);return}
+ else if(act==='classEdit'&&r){
+  if(r.meetings.some(m=>m.schedule)){classDetails(r);return}
+  classForm(get(r.semester),r);return;
+ }
  else if(act==='classImport'&&r){importClasses(r);return}
  else if(act==='classTimeAdd'){
   const times=dialog.querySelector('[data-class-times]');
@@ -588,20 +671,19 @@ document.addEventListener('click',e=>{
  }
  else if(act==='classDelete'&&r){
   if(!confirm('Remove this class from future calendars? Earlier meetings, grades and notes will stay saved.'))return;
-  setClassMeetings(r,get(r.semester),[],(r.meetings||[]).filter(m=>!m.until||m.until>=today));
+  r.meetings=(r.meetings||[]).flatMap(m=>{
+   const rule=meetingRule(m);
+   if(scheduleEnd(rule)&&scheduleEnd(rule)<today)return [m];
+   const keep=remainingSeries(rule,today,'future');
+   const old=Object.fromEntries(Object.entries(m.exceptions||{}).filter(([date,x])=>date<today&&(x.date||date)<today));
+   return keep?[classMeetingFrom(keep,m,old)]:[];
+  });
   r.scheduleHidden=true;save();
  }
  else if(act==='semesterEdit'){semesterEdit(r);return}
  else if(act==='semesterCourse'&&r){entry('Course',null,{semester:r.id});return}
- else if(act==='meetingEdit'&&r){meetingEdit(r,d);return}
- else if(act==='meetingEnd'&&r){
-  const m=r.meetings.find(x=>x.id===d);
-  if(!m||!confirm('End this recurring meeting from today? Earlier classes will be kept.'))return;
-  if(m.from>=today)r.meetings=r.meetings.filter(x=>x.id!==d);
-  else {m.until=shift(today,-1);m.exceptions=Object.fromEntries(Object.entries(m.exceptions||{}).filter(([date,x])=>date<today&&(x.date||date)<today));}
-  save();dialog.close();
- }
- else if(act==='classException'){classException(id,d);return}
+ else if(act==='classException'||act==='deleteClassOccurrence'){classOccurrenceAction(id,d,act==='deleteClassOccurrence');return}
+ else if(act==='importEvents'){importEvents('',value);return}
  else if(act==='classReset'){
   const occurrence=semesterClasses(d).find(x=>x.id===id);
   if(!occurrence)return;
@@ -652,8 +734,28 @@ document.addEventListener('click',e=>{
    dialog.innerHTML='<div class="toolbar"><h2>Quick Add</h2>'+button('Close','close')+'</div><div class="sections">'+Object.keys(def).map(k=>button(esc(k),'add',k)).join('')+'</div>';if(!dialog.open)dialog.showModal();
   }return;
  }
- else if(act==='edit'&&r){entry(r.kind,r);return}
- else if(act==='delete'&&r){if(r.kind==='Course'&&r.meetings?.length){semesterError('Keep this course to preserve its class history. You can end future meetings from Semesters.');return}if(!confirm('Delete this entry and any occurrences?'))return;db.rows=rows().filter(x=>x.id!==id);if(Wellness.habits.some(h=>h.id===id))db.dismissedHabits.push(id);save();dialog.close();toast('Deleted')}
+ else if(act==='edit'&&r){
+  if(calendarKinds.has(r.kind)&&repeats(r)){
+   const at=occurrenceAt(r,d)?d:nextOccurrence(r,r.date)||r.date;
+   scopeDialog('Edit recurring event',at,scope=>{entry(r.kind,r,{}, {scope,date:at});return false},'Continue',button('Delete…','delete',id+'|'+at));
+  }else entry(r.kind,r);
+  return;
+ }
+ else if(act==='delete'&&r){
+  if(calendarKinds.has(r.kind)&&repeats(r)){
+   const at=occurrenceAt(r,d)?d:nextOccurrence(r,r.date)||r.date;
+   scopeDialog('Delete recurring event',at,scope=>{
+    const retained=remainingSeries(r,at,scope);
+    const next={...db,rows:rows().flatMap(x=>{
+     if(x.id===id)return retained?[retained]:[];
+     if(x.parentSeries===id&&(scope==='all'||scope==='future'&&x.originalOccurrence>=at))return [];
+     return [x];
+    })};
+    if(!save(next))return false;
+    db=next;toast('Deleted');
+   },'Delete');return;
+  }
+  if(r.kind==='Course'&&r.meetings?.length){semesterError('Keep this course to preserve its class history. You can end future meetings from Semesters.');return}if(!confirm('Delete this entry and any occurrences?'))return;db.rows=rows().filter(x=>x.id!==id);if(Wellness.habits.some(h=>h.id===id))db.dismissedHabits.push(id);save();dialog.close();toast('Deleted')}
  else if(act==='toggle'&&r){
   if(r.kind==='Journal'){entry('Journal',r);return}
   if(r.kind==='Habit'&&Number(r.target)>0){
@@ -665,7 +767,7 @@ document.addEventListener('click',e=>{
  else if(act==='template'&&r){entry(r.kind==='Lift template'?'Lift':'Workout',null,{title:r.title,mode:r.mode,drillText:r.drillText,notes:r.notes});return}
  else if(act==='run'&&r){workout(r,d);return}
  else if(act==='makeTemplate'&&r){entry(r.kind==='Lift'?'Lift template':'Workout template',null,{title:r.title,mode:r.mode,drillText:r.drillText,notes:r.notes});return}
- else if(act==='release'&&r){if(r.status==='Released'){r.status='Unreleased';if(r.date<=today)r.date=''}else{r.status='Released';r.date=today}save()}
+ else if(act==='release'&&r){if(r.status==='Released'){r.status='Unreleased';if(r.date<=today){r.date='';r.schedule=null}}else{r.status='Released';r.date=today;r.schedule=null;r.repeat='';r.until=''}save()}
  else if(act==='journal'){entry('Journal',rows().find(x=>x.kind==='Journal'&&x.date===today),{date:today});return}
  else if(act==='favorite'){db.favorites=db.favorites.includes(value)?db.favorites.filter(x=>x!==value):[...db.favorites,value];save()}
  else if(act==='skip'){db.quoteOffset++;save()}
@@ -739,7 +841,6 @@ const coursesFor=s=>rows().filter(r=>r.kind==='Course'&&r.semester===s.id);
 const termState=s=>today>s.until?'Archived':today<s.date?'Upcoming':'Current';
 const withinTerm=(s,d)=>d>=s.date&&d<=s.until;
 const onBreak=(s,d)=>(s.breaks||[]).some(b=>d>=b.date&&d<=b.until);
-const regularMeeting=(m,d)=>d>=m.from&&(!m.until||d<=m.until)&&m.weekday===dateAt(d).getDay();
 function semesterClasses(d,includeSuppressed=false){
  const events=[];
  for(const s of semesters()){
@@ -747,15 +848,18 @@ function semesterClasses(d,includeSuppressed=false){
   for(const c of coursesFor(s)){
    for(const m of c.meetings||[]){
     const exceptions=m.exceptions||{};
-    const sources=Object.keys(exceptions).filter(from=>from!==d&&exceptions[from].date===d);
-    if(regularMeeting(m,d)&&(includeSuppressed||!exceptions[d]?.date||exceptions[d].date===d))sources.push(d);
+    const rule=meetingRule(m);
+    const sources=Object.keys(exceptions).filter(from=>from!==d&&!exceptions[from].deleted&&exceptions[from].date===d&&(!m.schedule||occurrenceAt(rule,from)));
+    const regular=occurrenceAt(rule,d);
+    if(regular&&!exceptions[d]?.deleted&&(includeSuppressed||!exceptions[d]?.date||exceptions[d].date===d))sources.push(d);
     for(const from of sources){
      const replaced=from===d&&exceptions[d]?.date&&exceptions[d].date!==d;
      const exception=replaced?{}:exceptions[from]||{};
+     const slot=occurrenceAt(rule,from)||rule;
      const event={id:'class:'+c.id+':'+m.id+':'+from,kind:'Class',category:'College',course:c.id,title:c.title,
-      date:d,time:exception.time||m.time,end:exception.end||m.end,room:exception.room||m.room||c.room,
+      date:d,time:exception.time??slot.time,end:exception.end??slot.end,modeOfTime:exception.modeOfTime??slot.modeOfTime,room:exception.room||m.room||c.room,
       professor:c.professor,canceled:!!exception.canceled||onBreak(s,d),meeting:m.id,originalDate:from,
-      moved:from!==d,breakDay:onBreak(s,d),replaced,regularTime:m.time,regularEnd:m.end};
+      moved:from!==d,breakDay:onBreak(s,d),replaced,regularTime:slot.time,regularEnd:slot.end};
      events.push(event);
     }
    }
@@ -764,12 +868,21 @@ function semesterClasses(d,includeSuppressed=false){
  return events;
 }
 function sameClassSlot(a,b){
- return a.kind==='Class'&&b.kind==='Class'&&(a.course? a.course===b.course:scheduleTitle(a)===scheduleTitle(b))&&((a.time===b.time&&a.end===b.end)||(a.time===b.regularTime&&a.end===b.regularEnd&&!b.moved));
+ return a.kind==='Class'&&b.kind==='Class'&&(a.course? a.course===b.course:scheduleTitle(a)===scheduleTitle(b))&&(((a.time||'')===(b.time||'')&&(a.end||'')===(b.end||'')&&a.modeOfTime===b.modeOfTime)||((a.time||'')===(b.regularTime||'')&&(a.end||'')===(b.regularEnd||'')&&!b.moved));
 }
 function scheduledRows(d){
  const classes=semesterClasses(d,true);
- const editable=rows().filter(r=>calendarKinds.has(r.kind)&&occurs(r,d)&&!classes.some(c=>sameClassSlot(r,c)));
- return [...editable,...classes.filter(c=>!c.replaced)];
+ const editable=rows().filter(r=>calendarKinds.has(r.kind)).map(r=>occurrenceAt(r,d))
+  .filter(r=>r&&!classes.some(c=>sameClassSlot(r,c)));
+ const candidates=[...editable,...classes.filter(c=>!c.replaced)];
+ const live=uniqueDailySchedule(candidates,d);
+ const seen=new Set(live.map(scheduleKey));
+ for(const r of candidates){
+  const key=scheduleKey(r);
+  if(r.canceled&&!seen.has(key)){seen.add(key);live.push(r)}
+ }
+ return live;
+
 }
 function semesterPage(){
  const terms=semesters().sort((a,b)=>b.date.localeCompare(a.date));
@@ -780,7 +893,18 @@ function semesterPage(){
  const courses=coursesFor(s);
  const cards=courses.map(c=>{
   const linked=rows().filter(r=>r.course===c.id&&['Assignment','Exam','Note'].includes(r.kind));
-  const meetings=(c.meetings||[]).map(m=>'<div class="row"><div><strong>'+weekdays[m.weekday]+'</strong><br><small>'+displayTime(m.time)+' – '+displayTime(m.end)+(m.room?' · '+esc(m.room):'')+(m.until?' · Through '+esc(format(m.until)):'')+'</small></div>'+((!m.until||m.until>=today)&&termState(s)!=='Archived'&&!c.scheduleHidden?button('Edit','meetingEdit',c.id+'|'+m.id):'')+'</div>').join('');
+  const meetings=(c.meetings||[]).map(m=>{
+   const rule=meetingRule(m);
+   const days=dayOrder.filter(i=>rule.schedule.days[i]).map(i=>{
+    const slot=rule.schedule.days[i];
+    return weekdays[i].slice(0,3)+' '+(slot.modeOfTime==='AllDay'?'All day':[displayTime(slot.time),displayTime(slot.end)].filter(Boolean).join(' – ')||'Untimed');
+   }).join(' · ');
+   const at=nextOccurrence(rule,today>m.from?today:m.from);
+   const ev=at&&withinTerm(s,at)&&semesterClasses(at).find(x=>x.meeting===m.id&&x.course===c.id);
+   return '<div class="row"><div><strong>'+esc(days)+'</strong><br><small>'+esc([m.room,({Once:'Selected week',Weekly:'Weekly',Biweekly:'Every other week'})[rule.schedule.cadence],
+    scheduleEnd(rule)?'Through '+format(scheduleEnd(rule)):null].filter(Boolean).join(' · '))+'</small></div>'+
+    (!c.scheduleHidden&&ev?button('Edit meeting','classException',ev.id+'|'+at):'')+'</div>';
+  }).join('');
   return card(esc(c.title),'<p class="muted">'+esc([c.professor,c.room,c.scheduleHidden?'Removed from future timetable':''].filter(Boolean).join(' · '))+'</p><div class="sections">'+button('Details & grades','edit',c.id)+(!c.scheduleHidden&&termState(s)!=='Archived'?button('Edit Class','classEdit',c.id)+button('Delete Class','classDelete',c.id):'')+'</div>'+
    (meetings||'<p class="empty">Add meeting days and times to schedule this class.</p>')+'<details><summary>Assignments, grades & notes</summary>'+list(linked,undefined,'Nothing linked to this course yet.')+'</details>');
  }).join('');
@@ -816,47 +940,6 @@ function breakEdit(s,id){
    s.breaks=[...(s.breaks||[]).filter(b=>b.id!==id),{...v,id:existing?.id||uid()}];save();
  },existing?button('Remove break','breakRemove',s.id+'|'+id):'');
 }
-function meetingEdit(c,id){
- const s=get(c.semester);
- const existing=(c.meetings||[]).find(m=>m.id===id);
- if(termState(s)==='Archived'||existing?.until&&existing.until<today){toast('This semester has ended. Use the calendar to correct a single class.');return}
- const choices=weekdays.map((name,i)=>'<label style="display:flex;align-items:center;gap:8px;min-height:40px"><input type="checkbox" name="weekday'+i+'" '+(existing?.weekday===i?'checked':'')+'>'+name+'</label>').join('');
- const starting=existing?existing.from>today?existing.from:today:s.date;
- open(existing?'Edit recurring meeting':'Add recurring meeting','<p class="muted">Select days that share these times. Add another meeting for days with a different time.</p>'+
-  '<div class="fields"><fieldset style="grid-column:1/-1;min-width:0"><legend>Meeting days</legend><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr))">'+choices+'</div></fieldset>'+
-  field('date',starting,null,'required')+field('room',existing?.room,null,'placeholder="Use default classroom"')+
-  clockField('time',existing?.time,true,'Start time')+clockField('end',existing?.end,true,'End time')+'</div>',v=>{
-   const days=weekdays.map((_,i)=>i).filter(i=>v['weekday'+i]);
-   if(!days.length||v.end<=v.time||!withinTerm(s,v.date)||(existing&&v.date<today))return semesterError('Select days, a valid start date within the semester, and an end time after the start time.');
-   if((c.meetings||[]).some(m=>m.id!==id&&days.includes(m.weekday)&&(!m.until||m.until>=v.date)&&m.time<v.end&&v.time<m.end))return semesterError('This course already has an overlapping meeting on one of those days.');
-   let retained=(c.meetings||[]).filter(m=>m.id!==id);
-   if(existing&&existing.from<v.date){
-    const exceptions=Object.fromEntries(Object.entries(existing.exceptions||{}).filter(([date])=>date<v.date));
-    retained.push({...existing,until:shift(v.date,-1),exceptions});
-   }
-   for(const weekday of days){
-    const exceptions=weekday===existing?.weekday?Object.fromEntries(Object.entries(existing.exceptions||{}).filter(([date])=>date>=v.date)):{};
-    retained.push({id:uid(),weekday,from:v.date,time:v.time,end:v.end,room:v.room,exceptions});
-   }
-   c.meetings=retained;save();
-  },existing?button('End recurring meeting','meetingEnd',c.id+'|'+existing.id):'');
-}
-function classException(token,d){
- const occurrence=semesterClasses(d).find(r=>r.id===token);
- if(!occurrence)return;
- const c=get(occurrence.course), s=get(c.semester), m=c.meetings.find(x=>x.id===occurrence.meeting);
- const original=occurrence.originalDate;
- open('Edit this class meeting','<p class="muted">Changes apply only to this class on '+esc(format(original))+'.</p><div class="fields">'+
-  field('date',d,null,'required')+field('room',occurrence.room)+
-  clockField('time',occurrence.time,true,'Start time')+clockField('end',occurrence.end,true,'End time')+
-  field('canceled',m.exceptions?.[original]?.canceled)+'</div>',v=>{
-   if(!withinTerm(s,v.date)||v.end<=v.time)return semesterError('Choose a date within this semester and an end time after the start time.');
-   if(!v.canceled&&semesterClasses(v.date).some(r=>r.id!==token&&r.course===c.id&&!r.canceled&&r.time<v.end&&v.time<r.end))return semesterError('This course already meets at that time.');
-   m.exceptions={...m.exceptions,[original]:{...v,canceled:!!v.canceled}};
-   selected=cursor=v.date;save();
-  },m.exceptions?.[original]?button('Restore regular meeting','classReset',token+'|'+d):'');
-}
-
 function preferredSemester(){
  return semesters().sort((a,b)=>a.date.localeCompare(b.date)).find(s=>termState(s)==='Current')||
   semesters().sort((a,b)=>a.date.localeCompare(b.date)).find(s=>termState(s)==='Upcoming');
@@ -872,7 +955,7 @@ function weeklyTimetable(s){
  const start=shift(anchor,-((dateAt(anchor).getDay()+6)%7)), end=shift(start,6);
  const dates=Array.from({length:7},(_,i)=>shift(start,i)).filter(d=>withinTerm(s,d));
  const classes=dates.map(d=>{
-  const meetings=calendarAt(d,r=>r.meeting&&get(r.course)?.semester===s.id);
+  const meetings=calendarAt(d,r=>r.kind==='Class'&&get(r.course)?.semester===s.id);
   return '<section><div class="toolbar"><h3>'+esc(format(d,{weekday:'long',month:'short',day:'numeric'}))+'</h3>'+(meetings.length?button('Calendar','termCalendar',d):'')+'</div>'+list(meetings,d,onBreak(s,d)?'Semester break.':'No classes.')+'</section>';
  }).join('');
  return card('Weekly Timetable','<div class="toolbar"><strong>'+esc(format(start)+' – '+format(end))+'</strong><div class="actions">'+
@@ -887,7 +970,7 @@ function classTimeRow(index,m={}){
   '<div class="sections">'+button('Remove time','classTimeRemove',index)+'</div></fieldset>';
 }
 function classForm(term,c){
- const live=(c?.meetings||[]).filter(m=>!m.until||m.until>=today);
+ const live=(c?.meetings||[]).filter(m=>!m.schedule&&(!m.until||m.until>=today));
  const groups=new Map();
  for(const m of live){
   const key=m.time+'|'+m.end;
@@ -968,17 +1051,376 @@ function importClasses(term,source=''){
    const {classes,errors}=parseSchedule(v.scheduleText);
    if(errors.length||!classes.length)return semesterError(errors.join(' ')||'Paste at least one class.');
    if(classes.some(c=>coursesFor(term).some(x=>!x.scheduleHidden&&scheduleTitle(x)===scheduleTitle(c))))return semesterError('A class in the pasted schedule already exists. Remove that row or edit the existing class.');
-   open('Review '+classes.length+' '+(classes.length===1?'class':'classes'),'<div class="stack">'+classes.map(c=>card(esc(c.title),
-    '<p class="muted">'+esc([c.professor,c.room].filter(Boolean).join(' · '))+'</p>'+c.meetings.map(m=>'<div class="row">'+weekdays[m.weekday]+' · '+displayTime(m.time)+' – '+displayTime(m.end)+'</div>').join(''))).join('')+'</div>',()=>{
-     for(const c of classes){
-      const savedClass={id:uid(),kind:'Course',category:'College',semester:term.id,title:c.title,professor:c.professor,room:c.room};
-      setClassMeetings(savedClass,term,c.meetings,[]);db.rows.push(savedClass);
+   const items=classes.map(c=>{
+    const groups=[];
+    for(const m of c.meetings){
+     let days=groups.find(days=>!Object.hasOwn(days,m.weekday));
+     if(!days){days={};groups.push(days)}
+     days[m.weekday]={time:m.time,end:m.end,modeOfTime:'Timed'};
+    }
+    return {...c,groups:groups.map(days=>({date:term.date,schedule:{cadence:'Weekly',anchor:term.date,
+     endType:'Semester',semester:term.id,until:term.until,days}}))};
+   });
+   open('Review '+items.length+' '+(items.length===1?'class':'classes'),'<div class="stack">'+items.map((c,i)=>card(esc(c.title),
+    '<p class="muted">'+esc([c.professor,c.room].filter(Boolean).join(' · '))+'</p>'+
+    c.groups.map((group,j)=>scheduleEditor('classImport'+i+'Group'+j,group,{term})).join(''))).join('')+'</div>',values=>{
+     const added=[];
+     for(const [i,c] of items.entries()){
+      const meetings=[];
+      for(const [j,group] of c.groups.entries()){
+       const timing=readSchedule('classImport'+i+'Group'+j,values,group);
+       if(!timing)return false;
+       if(!withinTerm(term,timing.date))return semesterError('Choose a start date within the semester for '+c.title+'.');
+       if(meetings.some(m=>classRulesOverlap(timing,meetingRule(m)))){
+        return semesterError('Review overlapping meeting times for '+c.title+'.');
+       }
+       meetings.push(classMeetingFrom(timing));
+      }
+      added.push({id:uid(),kind:'Course',category:'College',semester:term.id,title:c.title,professor:c.professor,room:c.room,meetings});
      }
-     save();
+     const next={...db,rows:[...rows(),...added]};
+     if(!save(next))return false;
+     db=next;
     },button('Edit pasted schedule','classImportBack'),null,'Confirm import');
    dialog.querySelector('[data-act=classImportBack]').onclick=()=>importClasses(term,v.scheduleText);
    return false;
   },'',null,'Review classes');
+}
+
+const scheduleFields=new Set(['date','time','end','repeat','until']);
+const dayOrder=[1,2,3,4,5,6,0];
+const weekdayNumber=d=>dateAt(d).getDay();
+const monday=d=>shift(d,-((weekdayNumber(d)+6)%7));
+const dateSpan=(a,b)=>Math.round((dateAt(b)-dateAt(a))/86400000);
+const repeats=r=>r.schedule?r.schedule.cadence!=='Once':!!(r.repeat&&r.until);
+function scheduleEnd(r){
+ const s=r.schedule;
+ if(!s)return r.repeat&&r.until?r.until:r.date;
+ const last=s.cadence==='Once'?shift(monday(s.anchor),6):
+  s.endType==='Semester'?(get(s.semester)?.until||s.until):s.endType==='Date'?s.until:'';
+ return [last,s.through].filter(Boolean).sort()[0]||'';
+}
+function occurrenceAt(r,d){
+ if(!r.schedule)return occurs(r,d)?{...r,date:d}:null;
+ const s=r.schedule, slot=s.days[weekdayNumber(d)], last=scheduleEnd(r);
+ if(!r.date||d<r.date||last&&d>last||s.skip?.includes(d))return null;
+ if(s.cadence==='Legacy')return occurs({...r,date:s.anchor,until:last},d)?{...r,date:d}:null;
+ if(!slot||s.cadence==='Biweekly'&&dateSpan(monday(s.anchor),monday(d))%14!==0)return null;
+ return {...r,...slot,date:d};
+}
+function reconcile(items,d){
+ let changed=false;
+ for(const r of items){
+  if(r.kind!=='Song'||r.status!=='Unreleased'||!r.date||r.date>d)continue;
+  const first=r.schedule?nextOccurrence(r,r.date):r.date;
+  if(first&&first<=d){r.status='Released';changed=true}
+ }
+ return changed;
+}
+function scheduleMatch(a,b,match){
+ if(!a.date||!b.date)return false;
+ const first=a.date>b.date?a.date:b.date;
+ const bounds=[scheduleEnd(a),scheduleEnd(b)].filter(Boolean).sort();
+ // Two unbounded rules repeat within a fortnight. Include the dates of any exclusions.
+ const last=bounds[0]||shift([first,...(a.schedule?.skip||[]),...(b.schedule?.skip||[])].sort().pop(),14);
+ for(let d=first;d<=last;d=shift(d,1)){
+  const x=occurrenceAt(a,d),y=occurrenceAt(b,d);
+  if(x&&y&&match(x,y))return true;
+ }
+ return false;
+}
+function nextOccurrence(r,from){
+ if(!from||!r.date)return '';
+ if(from<r.date)from=r.date;
+ const end=scheduleEnd(r)||shift([from,...(r.schedule?.skip||[])].sort().pop(),14);
+ for(let d=from;d<=end;d=shift(d,1))if(occurrenceAt(r,d))return d;
+ return '';
+}
+function derivedSchedule(r,d,term){
+ if(r.schedule)return r.schedule;
+ const cadence=r.repeat&&r.until?(r.repeat==='Weekly'?'Weekly':'Legacy'):term?'Weekly':'Once';
+ const anchor=r.schedule?.anchor||r.date||d;
+ return {cadence,anchor,days:{[weekdayNumber(anchor)]:{time:r.time,end:r.end,modeOfTime:r.modeOfTime}},
+  endType:r.until?'Date':term?'Semester':'Never',until:r.until||term?.until,semester:term?.id};
+}
+function scheduleEditor(prefix,r,{single=false,term=null,optional=false}={}){
+ const d=r.date||term?.date||selected;
+ const s=derivedSchedule(r,d,term);
+ const cadenceOptions=[['Once','Selected days this week'],['Weekly','Every week'],['Biweekly','Every other week']];
+ if(s.cadence==='Legacy')cadenceOptions.push(['Legacy','Keep existing '+r.repeat.toLowerCase()+' recurrence']);
+ const terms=[['','Select a semester'],...semesters().map(t=>[t.id,t.title])];
+ const endOptions=[['Date','Custom date'],['Semester','End of selected semester'],['Never','Never']];
+ const dayButtons=dayOrder.map(i=>'<button type="button" class="chip" data-weekday="'+i+'" aria-label="'+weekdays[i]+'" aria-pressed="'+Object.hasOwn(s.days,i)+'">'+weekdays[i].slice(0,3)+'</button>').join('');
+ function timeRow(key,title,slot){
+  const mode=slot?.modeOfTime||(slot?.time?'Timed':'Untimed');
+  return '<div class="event-time" data-slot="'+key+'"><strong>'+title+'</strong>'+
+   '<label>Time setting<select name="'+prefix+'Mode'+key+'">'+editorOptions([['Timed','Timed'],['Untimed','Untimed'],['AllDay','All day']],mode)+'</select></label>'+
+   '<div data-timed>'+clockField(prefix+'Start'+key,slot?.time,false,'Start time')+clockField(prefix+'End'+key,slot?.end,false,'End time (optional)')+'</div></div>';
+ }
+ const firstSlot=Object.values(s.days)[0]||{};
+ const different=Object.values(s.days).some(slot=>JSON.stringify(slot)!==JSON.stringify(firstSlot));
+ return '<fieldset class="event-schedule" data-schedule="'+prefix+'" data-single="'+single+'" '+(r.schedule?'data-custom-days="true" ':'')+(different?'data-custom-times="true"':'')+'><legend>Schedule</legend>'+
+  '<label>'+(single?'Occurrence date':'Start date')+'<input type="date" name="'+prefix+'Date" value="'+esc(optional&&!r.date?'':d)+'" '+(optional?'':'required')+'></label>'+
+  (single?'':'<div data-pattern><div><strong>Days of the week</strong><div class="weekday-buttons">'+dayButtons+'</div></div>'+
+  '<label>Repeat<select name="'+prefix+'Cadence">'+editorOptions(cadenceOptions,s.cadence)+'</select></label>'+
+  '<div data-cutoff><label>Repeat ends<select name="'+prefix+'EndType">'+editorOptions(endOptions,s.endType)+'</select></label>'+
+  '<label data-end-date>End date<input type="date" name="'+prefix+'Until" value="'+esc(s.until||'')+'"></label>'+
+  '<label data-end-semester>Semester<select name="'+prefix+'Semester">'+editorOptions(terms,s.semester)+'</select></label></div>'+
+  '<label class="event-toggle"><input type="checkbox" name="'+prefix+'Different" '+(different?'checked':'')+'> Different times for each day</label></div>')+
+  timeRow('Shared',single?'Time':'Time for selected days',firstSlot)+
+  (single?'':dayOrder.map(i=>timeRow(i,weekdays[i],s.days[i]||firstSlot)).join(''))+'</fieldset>';
+}
+function editorOptions(options,selected){
+ return options.map(([v,title])=>'<option value="'+esc(v)+'"'+(v===selected?' selected':'')+'>'+esc(title)+'</option>').join('');
+}
+function syncScheduleEditor(box){
+ const p=box.dataset.schedule, control=name=>box.querySelector('[name="'+p+name+'"]');
+ const single=box.dataset.single==='true', cadence=control('Cadence')?.value||'Once';
+ const different=control('Different')?.checked&&cadence!=='Legacy';
+ const cutoff=box.querySelector('[data-cutoff]');
+ if(cutoff){
+  cutoff.hidden=cadence==='Once'||cadence==='Legacy';
+  box.querySelector('[data-end-date]').hidden=control('EndType').value!=='Date';
+  box.querySelector('[data-end-semester]').hidden=control('EndType').value!=='Semester';
+  box.querySelector('.weekday-buttons').hidden=cadence==='Legacy';
+  control('Different').closest('label').hidden=cadence==='Legacy';
+ }
+ for(const row of box.querySelectorAll('[data-slot]')){
+  const slot=row.dataset.slot;
+  row.hidden=slot==='Shared'?different:single||!different||!box.querySelector('[data-weekday="'+slot+'"][aria-pressed="true"]');
+  const timed=row.querySelector('[data-timed]');
+  timed.hidden=control('Mode'+slot).value!=='Timed';
+  for(const select of timed.querySelectorAll('select')){
+   select.disabled=row.hidden||timed.hidden;
+   if(select.disabled)select.setCustomValidity('');
+  }
+ }
+}
+function readSchedule(prefix,v,prior={},single=false){
+ const box=dialog.querySelector('[data-schedule="'+prefix+'"]'), date=v[prefix+'Date'];
+ const days=single?[weekdayNumber(date)]:[...box.querySelectorAll('[data-weekday][aria-pressed="true"]')].map(b=>Number(b.dataset.weekday));
+ const cadence=single?'Once':v[prefix+'Cadence'];
+ if(!date)return {date:'',schedule:null,time:'',end:'',repeat:'',until:''};
+ if(!days.length&&cadence!=='Legacy'){semesterError('Select at least one weekday.');return null}
+ const slots={};
+ for(const i of days.length?days:[weekdayNumber(date)]){
+  const k=prefix+(v[prefix+'Different']&&cadence!=='Legacy'?i:'Shared');
+  const suffix=k.slice(prefix.length), mode=v[prefix+'Mode'+suffix];
+  const time=mode==='Timed'?v[prefix+'Start'+suffix]:'', end=mode==='Timed'?v[prefix+'End'+suffix]:'';
+  if(mode==='Timed'&&(!time||end&&end<=time)){
+   semesterError('Enter a start time and, if needed, an end time after it.');return null;
+  }
+  slots[i]={time,end,modeOfTime:mode};
+ }
+ const term=get(v[prefix+'Semester']);
+ const endType=cadence==='Once'?'Never':v[prefix+'EndType'];
+ const until=endType==='Semester'?term?.until:v[prefix+'Until'];
+ if(cadence!=='Legacy'&&endType!=='Never'&&(!until||until<date||endType==='Semester'&&term?.kind!=='Semester')){
+  semesterError('Choose a recurrence end on or after the start date.');return null;
+ }
+ const previous=prior.schedule;
+ const schedule={cadence,days:slots,anchor:previous?.anchor&&previous.cadence===cadence&&prior.date===date?previous.anchor:date,
+  endType,until:until||'',semester:term?.id||'',...(previous?.skip?{skip:previous.skip}:{}),...(previous?.through?{through:previous.through}:{})};
+ if(cadence==='Legacy'){
+  schedule.anchor=previous?.anchor||date;
+  schedule.endType='Date';schedule.until=prior.until||previous?.until;
+ }
+ const first=slots[weekdayNumber(date)]||Object.values(slots)[0];
+ const result={...first,date,schedule,repeat:cadence==='Legacy'?prior.repeat:'',until:cadence==='Legacy'?schedule.until:''};
+ const last=scheduleEnd(result);
+ if(cadence!=='Legacy'&&!Array.from({length:14},(_,i)=>shift(date,i)).some(d=>(!last||d<=last)&&slots[weekdayNumber(d)]&&
+   (cadence!=='Biweekly'||dateSpan(monday(schedule.anchor),monday(d))%14===0))){
+  semesterError('Select a day on or after the start date within the schedule.');return null;
+ }
+ return result;
+}
+const historyFields=['done','sessions','recoveryChecks'];
+function historyRange(r,predicate){
+ return Object.fromEntries(historyFields.filter(k=>r[k]).map(k=>[k,Object.fromEntries(Object.entries(r[k]).filter(([d])=>predicate(d)))]));
+}
+function futureRule(r,d){
+ const s=r.schedule||derivedSchedule(r,r.date);
+ return {...s,skip:s.skip?.filter(at=>at>=d)};
+}
+function remainingSeries(r,d,scope){
+ const schedule=r.schedule||derivedSchedule(r,r.date);
+ if(scope==='one')return {...r,...historyRange(r,at=>at!==d),schedule:{...schedule,skip:[...new Set([...(schedule.skip||[]),d])]}};
+ if(scope==='future'&&r.date<d)return {...r,...historyRange(r,at=>at<d),schedule:{...schedule,through:shift(d,-1)}};
+ return null;
+}
+const scopeOptions=[['one','This occurrence only'],['future','This and future occurrences'],['all','All occurrences']];
+function scopeDialog(title,d,callback,action='Continue',footer=''){
+ open(title,'<p>'+esc(format(d,{weekday:'long',month:'long',day:'numeric',year:'numeric'}))+'</p>'+
+  '<fieldset class="scope-options"><legend>Apply to</legend>'+scopeOptions.map(([id,label],i)=>
+  '<label><input type="radio" name="scope" value="'+id+'" '+(i===0?'checked':'')+'>'+label+'</label>').join('')+'</fieldset>',
+  v=>callback(v.scope),footer,null,action);
+}
+
+function importedDays(value){
+ return [...new Set(value.split(/[\s,/]+/).filter(Boolean).map(x=>
+  weekdays.findIndex(w=>[w.toLowerCase(),w.slice(0,3).toLowerCase()].includes(x.toLowerCase()))))];
+}
+function validDate(value){
+ return /^\d{4}-\d{2}-\d{2}$/.test(value)&&day(dateAt(value))===value;
+}
+function importEvents(source='',context=''){
+ const fallback=scheduleTypes.findIndex(([,kind])=>kind===context);
+ const types=scheduleTypes.map(([group,,label],i)=>[String(i),group+' · '+label]);
+ open('Import events','<p>Paste one event per line. Use pipes or tabs. Title is required. You can fill in or change the other fields during review.</p>'+
+  '<p class="muted">Title | Type | Start date | Weekdays | Start time | End time<br>Team practice | Practice | 2027-01-11 | Mon Wed | 3:30 PM | 5:00 PM</p>'+
+  '<label>Events<textarea name="eventText" rows="7" required>'+esc(source)+'</textarea></label>',v=>{
+   const items=[];
+   for(const [i,line] of v.eventText.split(/\r?\n/).entries()){
+    if(!line.trim())continue;
+    const [title='',label='',date='',days='',start='',end='',...rest]=line.split(/[|\t]/).map(x=>x.trim());
+    if(/^title$/i.test(title)&&/^type$/i.test(label))continue;
+    const index=label?scheduleTypes.findIndex(([group,kind,name])=>[name,kind,group+' · '+name].some(x=>x.toLowerCase()===label.toLowerCase())):
+     fallback>=0?fallback:context==='college'?scheduleTypes.findIndex(([,k])=>k==='Class'):0;
+    const time=importClock(start),finish=importClock(end),selectedDate=date||selected;
+    const weekdays=days?importedDays(days):[weekdayNumber(selectedDate)];
+    if(!title||index===-1||date&&!validDate(date)||weekdays.includes(-1)||start&&!time||end&&(!finish||!time||finish<=time)||rest.length){
+     return semesterError('Check the type, date, weekdays or AM/PM times on line '+(i+1)+'.');
+    }
+    const modeOfTime=time?'Timed':'Untimed';
+    items.push({title,index,date:selectedDate,schedule:{cadence:'Once',anchor:selectedDate,endType:'Never',
+     days:Object.fromEntries(weekdays.map(d=>[d,{time,end:finish,modeOfTime}]))}});
+   }
+   if(!items.length)return semesterError('Paste at least one event.');
+   reviewEvents(items,types,v.eventText,context);
+   return false;
+  },'',null,'Review events');
+}
+function reviewEvents(items,types,source,context){
+ open('Review '+items.length+(items.length===1?' event':' events'),'<div class="stack">'+items.map((r,i)=>{
+  const p='import'+i;
+  return '<section class="card import-entry"><h3>'+esc(r.title)+'</h3><label>Title<input name="'+p+'Title" value="'+esc(r.title)+'" required></label>'+
+   '<label>Event type<select name="'+p+'Type">'+editorOptions(types,String(r.index))+'</select></label>'+scheduleEditor(p,r)+'</section>';
+ }).join('')+'</div>',v=>{
+  const added=[],skipped=[];
+  for(const [i,r] of items.entries()){
+   const p='import'+i,title=v[p+'Title'].trim();
+   if(!title)return semesterError('Enter a title for event '+(i+1)+'.');
+   const timing=readSchedule(p,v,r);
+   if(!timing)return false;
+   const [category,kind,,type]=scheduleTypes[Number(v[p+'Type'])];
+   const event={id:uid(),kind,category,title,type,priority:'Normal',eligible:['Task','Assignment','Workout','Lift'].includes(kind),
+    mode:'Solo',...(kind==='Song'?{status:'Unreleased'}:{}),explicitScheduleType:true,...timing};
+   if(duplicateSchedule(event,[...rows(),...added]))skipped.push(title);
+   else added.push(event);
+  }
+  if(!added.length)return semesterError('These events are already on your schedule. No entries were added.');
+  const next={...db,rows:[...rows(),...added]};
+  reconcile(added,today);
+  if(!save(next))return false;
+  db=next;
+  toast(added.length+' imported'+(skipped.length?' · '+skipped.length+' duplicate'+(skipped.length===1?'':'s')+' skipped':''));
+ },button('Edit pasted events','importBack'),null,'Confirm import');
+ dialog.querySelector('[data-act=importBack]').onclick=()=>importEvents(source,context);
+}
+function meetingRule(m){
+ return {date:m.from,time:m.time,end:m.end,modeOfTime:m.modeOfTime,repeat:m.schedule?m.repeat:'Weekly',
+  until:m.until,schedule:m.schedule||{cadence:'Weekly',anchor:m.from,days:{[m.weekday]:{time:m.time,end:m.end}},endType:m.until?'Date':'Never',until:m.until}};
+}
+function classMeetingFrom(timing,m={},exceptions={}){
+ return {...m,...timing,id:m.id||uid(),from:timing.date,schedule:timing.schedule,exceptions};
+}
+function addMeetingPattern(c){
+ const term=get(c.semester), date=today>term.date?today:term.date;
+ open('Add meeting pattern','<p class="muted">Meetings stay within '+esc(term.title)+'.</p>'+
+  scheduleEditor('newMeeting',{date},{term}),v=>{
+   const timing=readSchedule('newMeeting',v);
+   if(!timing)return false;
+   if(!withinTerm(term,timing.date))return semesterError('Choose a start date within this semester.');
+   if(c.meetings.some(m=>classRulesOverlap(timing,meetingRule(m))))return semesterError('This course already has a meeting at that time.');
+   return saveClassMeetings(c,[...c.meetings,classMeetingFrom(timing)]);
+  });
+}
+function classRulesOverlap(a,b){
+ return scheduleMatch(a,b,(x,y)=>(x.time||'')===(y.time||'')&&(x.end||'')===(y.end||'')||overlaps(x,y));
+}
+function classDetails(c){
+ open('Edit Class','<div class="fields">'+field('title',c.title,null,'required')+field('professor',c.professor)+field('room',c.room)+'</div>',v=>{
+  const title=v.title.trim();
+  if(!title||coursesFor(get(c.semester)).some(x=>x.id!==c.id&&!x.scheduleHidden&&scheduleTitle(x)===scheduleTitle({title})))return semesterError('Enter a class name that is unique in this semester.');
+  const next={...db,rows:rows().map(x=>x.id===c.id?{...c,...v,title}:x)};
+  if(!save(next))return false;
+  db=next;
+ },button('+ Add meeting pattern','classPatternAdd',c.id));
+}
+function classScheduleForm(term){
+ open('Add Class','<p class="muted">'+esc(term.title)+' · Meetings stay within this semester.</p><div class="fields">'+field('title','',null,'required')+
+  field('professor','')+field('room','')+'</div>'+
+  scheduleEditor('classSchedule',{date:term.date},{term}),v=>{
+   const timing=readSchedule('classSchedule',v);
+   if(!timing)return false;
+   if(!withinTerm(term,timing.date))return semesterError('Choose a start date within this semester.');
+   const title=v.title.trim();
+   if(!title||coursesFor(term).some(x=>!x.scheduleHidden&&scheduleTitle(x)===scheduleTitle({title})))return semesterError('Enter a class name that is unique in this semester.');
+   const savedClass={id:uid(),kind:'Course',category:'College',semester:term.id,title,professor:v.professor.trim(),room:v.room.trim(),
+    meetings:[classMeetingFrom(timing)]};
+   const next={...db,rows:[...rows(),savedClass]};
+   if(!save(next))return false;
+   db=next;
+   if(v.addAnother){render();classScheduleForm(term);return false}
+  },'<button type="submit" name="addAnother" value="1">Save &amp; Add Another Class</button>');
+}
+function saveClassMeetings(c,meetings){
+ const next={...db,rows:rows().map(r=>r.id===c.id?{...r,meetings}:r)};
+ if(!save(next))return false;
+ db=next;
+ return true;
+}
+function meetingsInScope(c,m,original,scope,updated){
+ const others=c.meetings.filter(x=>x.id!==m.id), rule=meetingRule(m);
+ const except=m.exceptions||{};
+ if(scope==='one'){
+  return [...others,{...m,exceptions:{...except,[original]:updated||{deleted:true}}}];
+ }
+ const keep=remainingSeries(rule,original,scope);
+ if(keep){
+  const earlier=Object.fromEntries(Object.entries(except).filter(([d])=>d<original));
+  others.push(classMeetingFrom(keep,m,earlier));
+ }
+ if(updated){
+  const exceptions=scope==='all'?except:Object.fromEntries(Object.entries(except).filter(([d])=>d>=original));
+  others.push(classMeetingFrom(updated,{...m,id:keep?uid():m.id},exceptions));
+ }
+ return others;
+}
+function classOccurrenceEdit(occurrence,c,m,scope){
+ const term=get(c.semester), original=occurrence.originalDate, d=occurrence.date, token=occurrence.id+'|'+d;
+ const rule=meetingRule(m);
+ const one=scope==='one';
+ const initial=one?{...occurrence,schedule:null}:scope==='future'?{...rule,date:original,schedule:futureRule(rule,original)}:rule;
+ open(one?'Edit this class meeting':'Edit class meetings','<div class="fields">'+field('room',one?occurrence.room:m.room)+
+  (one?field('canceled',m.exceptions?.[original]?.canceled):'')+'</div>'+scheduleEditor('classEdit',initial,{single:one,term}),v=>{
+   const timing=readSchedule('classEdit',v,initial,one);
+   if(!timing)return false;
+   if(!withinTerm(term,timing.date))return semesterError('Choose a date within this semester.');
+   if(scope==='future'&&timing.date<original)return semesterError('Choose a start date on or after this occurrence.');
+   const conflict=(a,b)=>scheduleKey(a)===scheduleKey(b)||overlaps(a,b);
+   const update=one?{date:timing.date,time:timing.time,end:timing.end,modeOfTime:timing.modeOfTime,
+    room:v.room,canceled:!!v.canceled}:{...timing,room:v.room};
+   if(one&&!update.canceled&&semesterClasses(update.date).some(r=>r.id!==occurrence.id&&r.course===c.id&&
+     conflict({...occurrence,...update},r)))return semesterError('This course already meets at that time.');
+   if(!one&&c.meetings.some(other=>other.id!==m.id&&classRulesOverlap(timing,meetingRule(other))))return semesterError('This course already has a meeting at that time.');
+   const next=meetingsInScope(c,m,original,scope,update);
+   if(!saveClassMeetings(c,next))return false;
+   selected=cursor=timing.date;
+  },button('Delete','deleteClassOccurrence',token)+
+  (one&&m.exceptions?.[original]&&!m.exceptions[original].deleted?button('Restore regular meeting','classReset',token):''));
+}
+function classOccurrenceAction(token,d,remove=false){
+ const occurrence=semesterClasses(d).find(r=>r.id===token);
+ if(!occurrence)return;
+ const c=get(occurrence.course), m=c.meetings.find(x=>x.id===occurrence.meeting);
+ const apply=scope=>{
+  if(remove)return saveClassMeetings(c,meetingsInScope(c,m,occurrence.originalDate,scope));
+  classOccurrenceEdit(occurrence,c,m,scope);return false;
+ };
+ if(repeats(meetingRule(m)))scopeDialog(remove?'Delete class meeting':'Edit class meeting',d,apply,remove?'Delete':'Continue',remove?'':button('Delete…','deleteClassOccurrence',token+'|'+d));
+ else if(remove){if(apply('one')){dialog.close();render()}}
+ else apply('one');
 }
 
 const classified=classifyLegacySchedule(rows());

@@ -26,3 +26,23 @@ aside{background:var(--nav)}.mark{background:var(--icon-bg);color:var(--icon-ink
 }
 @media(max-width:365px){.overview{grid-template-columns:1fr}.card{padding:9px}.quote{display:grid}.quote .actions{justify-content:flex-end}.row .actions{max-width:58%}}
 @media(prefers-reduced-motion:no-preference){main>.sections, main>.grid, main>.card, main>.overview{animation:arrive .16s ease-out}@keyframes arrive{from{opacity:.82;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}}
+
+.event-schedule,.scope-options{
+ grid-column:1/-1;min-width:0;margin:6px 0;padding:12px;
+ border:1px solid var(--line);border-radius:12px;
+}
+.event-schedule legend,.scope-options legend{font-weight:700;padding:0 6px}
+.event-schedule,.event-schedule [data-pattern],.event-schedule [data-cutoff],
+.event-time,.event-time [data-timed],.scope-options{display:grid;gap:10px}
+.event-schedule [hidden]{display:none!important}
+.weekday-buttons{display:grid;grid-template-columns:repeat(auto-fit,minmax(44px,1fr));gap:5px;margin-top:6px}
+.weekday-buttons button{min-height:44px;min-width:0;padding:4px 0}
+.event-schedule input,.event-schedule select{min-height:44px}
+.event-time{padding-top:8px;border-top:1px solid var(--line)}
+.event-toggle,.scope-options label{display:flex;align-items:center;gap:9px;min-height:44px}
+.event-toggle input,.scope-options input{width:24px;min-height:24px;margin:0;flex:none}
+.import-entry{margin-top:8px}
+[data-dialog-status]:not(:empty){padding:8px;color:var(--ink);border:1px solid var(--line);border-radius:8px}
+.calendar-day-actions{flex-wrap:wrap}
+.calendar-day-actions .actions{justify-content:flex-start;max-width:100%}
+.calendar-day-actions button,dialog .toolbar button{min-height:44px}
